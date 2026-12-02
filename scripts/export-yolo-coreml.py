@@ -8,7 +8,7 @@ def main() -> int:
     repo_root = Path(__file__).resolve().parent.parent
     out_dir = repo_root / "Resources"
     out_dir.mkdir(parents=True, exist_ok=True)
-    target = out_dir / "yolo11n.mlpackage"
+    target = out_dir / "yolo11m.mlpackage"
 
     if target.exists():
         print(f"CoreML model already exists at {target}")
@@ -18,9 +18,9 @@ def main() -> int:
 
     work_dir = repo_root / "build" / "yolo-export"
     work_dir.mkdir(parents=True, exist_ok=True)
-    model_path = work_dir / "yolo11n.pt"
+    model_path = work_dir / "yolo11m.pt"
 
-    print("Loading yolo11n.pt and exporting CoreML with NMS...")
+    print("Loading yolo11m.pt and exporting CoreML with NMS...")
     model = YOLO(str(model_path))
     exported = Path(model.export(format="coreml", nms=True, imgsz=640))
 

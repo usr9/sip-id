@@ -20,16 +20,16 @@ cp "$BIN_PATH" "$MACOS_DIR/SipID"
 chmod +x "$MACOS_DIR/SipID"
 cp "$ROOT_DIR/Config/Info.plist" "$CONTENTS/Info.plist"
 
-if [ -d "$ROOT_DIR/Resources/yolo11n.mlpackage" ]; then
+if [ -d "$ROOT_DIR/Resources/yolo11m.mlpackage" ]; then
     if xcrun --find coremlcompiler >/dev/null 2>&1; then
-        echo "Compiling yolo11n.mlpackage -> yolo11n.mlmodelc..."
-        xcrun coremlcompiler compile "$ROOT_DIR/Resources/yolo11n.mlpackage" "$RES_DIR"
+        echo "Compiling yolo11m.mlpackage -> yolo11m.mlmodelc..."
+        xcrun coremlcompiler compile "$ROOT_DIR/Resources/yolo11m.mlpackage" "$RES_DIR"
     else
-        echo "Embedding yolo11n.mlpackage (compiled & cached on-device at first launch)..."
-        cp -R "$ROOT_DIR/Resources/yolo11n.mlpackage" "$RES_DIR/yolo11n.mlpackage"
+        echo "Embedding yolo11m.mlpackage (compiled & cached on-device at first launch)..."
+        cp -R "$ROOT_DIR/Resources/yolo11m.mlpackage" "$RES_DIR/yolo11m.mlpackage"
     fi
 else
-    echo "Warning: Resources/yolo11n.mlpackage not found; SipID will use Apple Vision hand fallback until exported."
+    echo "Warning: Resources/yolo11m.mlpackage not found; SipID will use Apple Vision hand fallback until exported."
 fi
 
 echo "Ad-hoc signing SipID.app..."

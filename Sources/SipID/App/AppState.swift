@@ -9,6 +9,7 @@ final class AppState: ObservableObject {
 
     let settings = SettingsStore.shared
     let cameraPipeline = CameraPipeline()
+    let hudAnimator = HUDDisplayAnimator()
 
     @Published var isLocked: Bool = false
     @Published var isPaused: Bool = false
@@ -80,6 +81,7 @@ final class AppState: ObservableObject {
         judgeErrorMessage = nil
         phase = .scanning
         stateMachine.reset()
+        hudAnimator.reset()
 
         cameraPipeline.setConfidenceThreshold(settings.detectorConfidenceThreshold)
         cameraPipeline.start()
@@ -98,6 +100,7 @@ final class AppState: ObservableObject {
         latestFrame = nil
         judgeErrorMessage = nil
         stateMachine.reset()
+        hudAnimator.reset()
 
         cameraPipeline.stop()
         OverlayWindowController.shared.hide()
@@ -367,6 +370,7 @@ final class AppState: ObservableObject {
             guard !Task.isCancelled, let self, self.isLocked else { return }
             self.proofFrames = []
             self.stateMachine.reset()
+        hudAnimator.reset()
             self.phase = .scanning
         }
     }

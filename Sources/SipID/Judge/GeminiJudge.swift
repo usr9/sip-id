@@ -14,14 +14,28 @@ final class GeminiJudge: HydrationJudge {
         guard !frames.isEmpty else { throw JudgeError.noFrames }
 
         let safeModel = model.isEmpty ? "gemini-2.5-flash" : model
+
+        // Try with fast minimal thinkingConfig first; if a model rejects thinkingConfig (HTTP 400),
+        // retry automatically without thinkingConfig while keeping maxOutputTokens=2048 + responseSchema.
+        do {
+            return try await sendRequest(frames: frames, model: safeModel, includeThinkingConfig: true)
+        } catch JudgeError.httpFailure(let code, _) where code == 400 {
+            return try await sendRequest(frames: frames, model: safeModel, includeThinkingConfig: false)
+        }
+    }
+
+    private func sendRequest(
+        frames: [ProofFrame],
+        model safeModel: String,
+        includeThinkingConfig: Bool
+    ) async throws -> HydrationVerdict {
         let urlString = "https://generativelanguage.googleapis.com/v1beta/models/\(safeModel):generateContent?key=\(apiKey)"
         guard let url = URL(string: urlString) else {
             throw JudgeError.invalidEndpoint(urlString)
         }
 
         var parts: [[String: Any]] = [
-            ["text": HydrationJudgePrompt.systemInstruction],
-            ["text": "Here are \(frames.count) consecutive webcam frames captured during a hydration check:"]
+            ["text": "Here are \(frames.count) consecutive MacBook webcam frames captured ~0.75s apart during a hydration check. Judge whether the person took a genuine sip from a glass, cup, mug, or bottle."]
         ]
 
         for frame in frames {
@@ -34,18 +48,46 @@ final class GeminiJudge: HydrationJudge {
             ])
         }
 
+        let responseSchema: [String: Any] = [
+            "type": "OBJECT",
+            "properties": [
+                "verified": ["type": "BOOLEAN"],
+                "confidence": ["type": "NUMBER"],
+                "vessel": ["type": "STRING"],
+                "roast": ["type": "STRING"]
+            ],
+            "required": ["verified", "confidence", "vessel", "roast"]
+        ]
+
+        var generationConfig: [String: Any] = [
+            "temperature": 0.2,
+            "maxOutputTokens": 2048,
+            "responseMimeType": "application/json",
+            "responseSchema": responseSchema
+        ]
+
+        if includeThinkingConfig {
+            let lower = safeModel.lowercased()
+            if lower.contains("gemini-2.5") {
+                generationConfig["thinkingConfig"] = ["thinkingBudget": 0]
+            } else if lower.contains("gemini-3") || lower.contains("gemini-4") {
+                generationConfig["thinkingConfig"] = ["thinkingLevel": "MINIMAL"]
+            }
+        }
+
         let payload: [String: Any] = [
+            "systemInstruction": [
+                "parts": [
+                    ["text": HydrationJudgePrompt.systemInstruction]
+                ]
+            ],
             "contents": [
                 [
                     "role": "user",
                     "parts": parts
                 ]
             ],
-            "generationConfig": [
-                "temperature": 0.2,
-                "maxOutputTokens": 220,
-                "responseMimeType": "application/json"
-            ]
+            "generationConfig": generationConfig
         ]
 
         var request = URLRequest(url: url)
@@ -61,17 +103,26 @@ final class GeminiJudge: HydrationJudge {
 
         guard (200...299).contains(http.statusCode) else {
             let body = String(data: data, encoding: .utf8) ?? ""
-            throw JudgeError.httpFailure(http.statusCode, String(body.prefix(240)))
+            throw JudgeError.httpFailure(http.statusCode, String(body.prefix(260)))
         }
 
         guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let candidates = json["candidates"] as? [[String: Any]],
               let first = candidates.first,
               let content = first["content"] as? [String: Any],
-              let respParts = content["parts"] as? [[String: Any]],
-              let text = respParts.compactMap({ $0["text"] as? String }).first else {
+              let respParts = content["parts"] as? [[String: Any]] else {
             let raw = String(data: data, encoding: .utf8) ?? ""
-            throw JudgeError.malformedResponse(String(raw.prefix(220)))
+            throw JudgeError.malformedResponse(String(raw.prefix(240)))
+        }
+
+        // Filter out internal thought parts (`thought: true`) so we always parse the actual JSON output
+        let answerTexts = respParts.compactMap { part -> String? in
+            if (part["thought"] as? Bool) == true { return nil }
+            return part["text"] as? String
+        }
+        guard let text = answerTexts.last ?? respParts.compactMap({ $0["text"] as? String }).last else {
+            let finishReason = first["finishReason"] as? String ?? "UNKNOWN"
+            throw JudgeError.malformedResponse("Empty response (finishReason: \(finishReason))")
         }
 
         return try HydrationJudgePrompt.parseVerdictJSON(from: text, providerLabel: safeModel.uppercased())

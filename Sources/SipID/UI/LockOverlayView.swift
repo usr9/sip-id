@@ -226,7 +226,7 @@ struct LockOverlayView: View {
             } else {
                 CameraPreviewView(session: appState.cameraPipeline.session)
                     .overlay(
-                        VisionHUDCanvas(frame: appState.latestFrame, phase: appState.phase)
+                        VisionHUDCanvas(frame: appState.latestFrame, phase: appState.phase, animator: appState.hudAnimator)
                     )
                     .overlay(
                         Color.white.opacity(appState.shutterFlashOpacity)

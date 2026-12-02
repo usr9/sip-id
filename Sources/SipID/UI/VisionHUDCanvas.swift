@@ -22,13 +22,108 @@ extension HUDAccentState {
     }
 }
 
+/// Interpolates bounding boxes & opacity at native display refresh rate (60–120Hz)
+/// so HUD brackets glide smoothly without frame-rate steps or abrupt pops.
+final class HUDDisplayAnimator {
+    private var lastTick: TimeInterval = 0
+
+    var faceRect: CGRect?
+    var faceAlpha: Double = 0
+
+    var mouthRect: CGRect?
+    var mouthAlpha: Double = 0
+
+    var vesselRect: CGRect?
+    var vesselAlpha: Double = 0
+    var vesselLabel: String = "GLASS"
+    var vesselConfidence: Double = 0
+
+    var handRect: CGRect?
+    var handAlpha: Double = 0
+
+
+    func reset() {
+        lastTick = 0
+        faceRect = nil
+        faceAlpha = 0
+        mouthRect = nil
+        mouthAlpha = 0
+        vesselRect = nil
+        vesselAlpha = 0
+        vesselConfidence = 0
+        handRect = nil
+        handAlpha = 0
+    }
+
+    func step(target frame: VisionTrackingFrame?, isDrinking: Bool, now: TimeInterval) {
+        let dt = lastTick == 0 ? (1.0 / 60.0) : min(0.05, max(0.001, now - lastTick))
+        lastTick = now
+
+        let posFactor = CGFloat(1.0 - exp(-dt * 16.0))
+        let fadeIn = 1.0 - exp(-dt * 14.0)
+        let fadeOut = 1.0 - exp(-dt * 7.5)
+
+        // Face
+        if let targetFace = frame?.faceRect {
+            faceRect = faceRect.map { lerpRect($0, targetFace, posFactor) } ?? targetFace
+            faceAlpha = min(1.0, faceAlpha + (1.0 - faceAlpha) * fadeIn)
+        } else {
+            faceAlpha = max(0.0, faceAlpha * (1.0 - fadeOut))
+            if faceAlpha < 0.02 { faceRect = nil }
+        }
+
+        // Mouth
+        if let targetMouth = frame?.mouthRect {
+            mouthRect = mouthRect.map { lerpRect($0, targetMouth, posFactor) } ?? targetMouth
+            mouthAlpha = min(1.0, mouthAlpha + (1.0 - mouthAlpha) * fadeIn)
+        } else {
+            mouthAlpha = max(0.0, mouthAlpha * (1.0 - fadeOut))
+            if mouthAlpha < 0.02 { mouthRect = nil }
+        }
+
+        // Vessel
+        if let vessel = frame?.vessel {
+            vesselRect = vesselRect.map { lerpRect($0, vessel.rect, posFactor) } ?? vessel.rect
+            vesselLabel = vessel.label
+            let targetConf = Double(vessel.confidence)
+            vesselConfidence = vesselConfidence == 0 ? targetConf : (vesselConfidence + (targetConf - vesselConfidence) * fadeIn)
+            vesselAlpha = min(1.0, vesselAlpha + (1.0 - vesselAlpha) * fadeIn)
+        } else {
+            vesselAlpha = max(0.0, vesselAlpha * (1.0 - fadeOut))
+            if vesselAlpha < 0.02 {
+                vesselRect = nil
+                vesselConfidence = 0
+            }
+        }
+
+        // Hand (shown smoothly during active sip when glass is occluded against the lips)
+        if isDrinking && (frame?.vessel == nil), let targetHand = frame?.handRect {
+            handRect = handRect.map { lerpRect($0, targetHand, posFactor) } ?? targetHand
+            handAlpha = min(1.0, handAlpha + (1.0 - handAlpha) * fadeIn)
+        } else {
+            handAlpha = max(0.0, handAlpha * (1.0 - fadeOut))
+            if handAlpha < 0.02 { handRect = nil }
+        }
+    }
+
+    private func lerpRect(_ a: CGRect, _ b: CGRect, _ t: CGFloat) -> CGRect {
+        CGRect(
+            x: a.origin.x + (b.origin.x - a.origin.x) * t,
+            y: a.origin.y + (b.origin.y - a.origin.y) * t,
+            width: a.width + (b.width - a.width) * t,
+            height: a.height + (b.height - a.height) * t
+        )
+    }
+}
+
 /// 60–120fps Apple VisionOS / Face ID–inspired biometric HUD rendered directly over the webcam feed.
 struct VisionHUDCanvas: View {
     let frame: VisionTrackingFrame?
     let phase: HydrationPhase
+    let animator: HUDDisplayAnimator
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { timeline in
+        TimelineView(.animation) { timeline in
             let time = timeline.date.timeIntervalSinceReferenceDate
             let mediaNow = CACurrentMediaTime()
 
@@ -45,34 +140,38 @@ struct VisionHUDCanvas: View {
                     smoothProgress = 0
                 }
 
+                animator.step(target: frame, isDrinking: isDrinking, now: mediaNow)
+
                 drawViewfinderTicks(in: &context, size: size, color: Color.white.opacity(0.24))
                 drawScanSweep(in: &context, size: size, time: time, accent: accent)
 
-                guard let frame else { return }
+                let videoSize = frame?.videoSize ?? CGSize(width: 1280, height: 720)
+                let vesselNearMouth = frame?.vesselNearMouth ?? false
 
-                let faceViewRect = frame.faceRect.map {
-                    CoordinateMapper.viewRect(fromMirroredNormalized: $0, videoSize: frame.videoSize, in: size)
+                let faceViewRect = animator.faceRect.map {
+                    CoordinateMapper.viewRect(fromMirroredNormalized: $0, videoSize: videoSize, in: size)
                 }
-                let mouthViewRect = frame.mouthRect.map {
-                    CoordinateMapper.viewRect(fromMirroredNormalized: $0, videoSize: frame.videoSize, in: size)
+                let mouthViewRect = animator.mouthRect.map {
+                    CoordinateMapper.viewRect(fromMirroredNormalized: $0, videoSize: videoSize, in: size)
                 }
-                let vesselViewRect = frame.vessel.map {
-                    CoordinateMapper.viewRect(fromMirroredNormalized: $0.rect, videoSize: frame.videoSize, in: size)
+                let vesselViewRect = animator.vesselRect.map {
+                    CoordinateMapper.viewRect(fromMirroredNormalized: $0, videoSize: videoSize, in: size)
                 }
-                let handViewRect = frame.handRect.map {
-                    CoordinateMapper.viewRect(fromMirroredNormalized: $0, videoSize: frame.videoSize, in: size)
+                let handViewRect = animator.handRect.map {
+                    CoordinateMapper.viewRect(fromMirroredNormalized: $0, videoSize: videoSize, in: size)
                 }
 
                 // 1. Face tracking brackets + subtle Apple Vision landmark geometry
-                if let faceRect = faceViewRect {
-                    let faceColor: Color = (isDrinking || frame.vesselNearMouth)
+                if let faceRect = faceViewRect, animator.faceAlpha > 0.02 {
+                    let alpha = animator.faceAlpha
+                    let faceColor: Color = (isDrinking || vesselNearMouth)
                         ? HUDAccentState.emerald.color
-                        : Color.white.opacity(0.88)
+                        : Color.white.opacity(0.90)
 
                     drawCornerBrackets(
                         in: &context,
                         rect: faceRect,
-                        color: faceColor,
+                        color: faceColor.opacity(alpha),
                         cornerLength: min(28, max(16, faceRect.width * 0.14)),
                         lineWidth: 2.2,
                         glowRadius: 9
@@ -82,36 +181,40 @@ struct VisionHUDCanvas: View {
                         in: &context,
                         text: isDrinking ? "SUBJECT · SIPPING" : "SUBJECT · LOCKED",
                         anchorTopLeft: CGPoint(x: faceRect.minX, y: max(12, faceRect.minY - 26)),
-                        accent: faceColor
+                        accent: faceColor,
+                        opacity: alpha
                     )
 
-                    if !frame.lipPoints.isEmpty {
-                        let mappedLips = frame.lipPoints.map {
-                            CoordinateMapper.viewPoint(fromMirroredNormalized: $0, videoSize: frame.videoSize, in: size)
+                    if let lipPts = frame?.lipPoints, !lipPts.isEmpty {
+                        let mappedLips = lipPts.map {
+                            CoordinateMapper.viewPoint(fromMirroredNormalized: $0, videoSize: videoSize, in: size)
                         }
                         var lipPath = Path()
                         lipPath.addLines(mappedLips)
                         lipPath.closeSubpath()
                         context.stroke(
                             lipPath,
-                            with: .color(accent.opacity(0.55)),
+                            with: .color(accent.opacity(0.55 * alpha)),
                             style: StrokeStyle(lineWidth: 1.2, lineJoin: .round)
                         )
                     }
 
-                    for eyePt in frame.eyePoints {
-                        let pt = CoordinateMapper.viewPoint(fromMirroredNormalized: eyePt, videoSize: frame.videoSize, in: size)
-                        let dot = CGRect(x: pt.x - 1.2, y: pt.y - 1.2, width: 2.4, height: 2.4)
-                        context.fill(Path(ellipseIn: dot), with: .color(Color.white.opacity(0.35)))
+                    if let eyePts = frame?.eyePoints {
+                        for eyePt in eyePts {
+                            let pt = CoordinateMapper.viewPoint(fromMirroredNormalized: eyePt, videoSize: videoSize, in: size)
+                            let dot = CGRect(x: pt.x - 1.2, y: pt.y - 1.2, width: 2.4, height: 2.4)
+                            context.fill(Path(ellipseIn: dot), with: .color(Color.white.opacity(0.35 * alpha)))
+                        }
                     }
                 }
 
                 // 2. Precision mouth target reticle
-                if let mouthRect = mouthViewRect {
+                if let mouthRect = mouthViewRect, animator.mouthAlpha > 0.02 {
+                    let alpha = animator.mouthAlpha
                     let mouthCenter = CGPoint(x: mouthRect.midX, y: mouthRect.midY)
-                    let pulse = 1.0 + 0.08 * sin(time * 4.5)
+                    let pulse = 1.0 + 0.07 * sin(time * 4.5)
                     let baseRadius = max(16, min(32, max(mouthRect.width, mouthRect.height) * 0.65)) * pulse
-                    let reticleColor = (isDrinking || frame.vesselNearMouth) ? HUDAccentState.emerald.color : accent
+                    let reticleColor = (isDrinking || vesselNearMouth) ? HUDAccentState.emerald.color : accent
 
                     let outerRing = CGRect(
                         x: mouthCenter.x - baseRadius,
@@ -121,7 +224,7 @@ struct VisionHUDCanvas: View {
                     )
                     context.stroke(
                         Path(ellipseIn: outerRing),
-                        with: .color(reticleColor.opacity(0.52)),
+                        with: .color(reticleColor.opacity(0.52 * alpha)),
                         style: StrokeStyle(lineWidth: 1.2, dash: [4, 4])
                     )
 
@@ -136,65 +239,71 @@ struct VisionHUDCanvas: View {
                     ticks.addLine(to: CGPoint(x: mouthCenter.x, y: mouthCenter.y - tickInner))
                     ticks.move(to: CGPoint(x: mouthCenter.x, y: mouthCenter.y + tickInner))
                     ticks.addLine(to: CGPoint(x: mouthCenter.x, y: mouthCenter.y + tickOuter))
-                    context.stroke(ticks, with: .color(reticleColor.opacity(0.78)), lineWidth: 1.2)
+                    context.stroke(ticks, with: .color(reticleColor.opacity(0.78 * alpha)), lineWidth: 1.2)
                 }
 
-                // 3. Vessel brackets (or smooth intake-hand lock if glass is occluded against the lips mid-sip!)
-                if let vessel = frame.vessel, let vesselRect = vesselViewRect {
-                    let vesselColor = (isDrinking || frame.vesselNearMouth)
+                // 3. Smooth gliding vessel brackets + proximity tether
+                if let vesselRect = vesselViewRect, animator.vesselAlpha > 0.02 {
+                    let alpha = animator.vesselAlpha
+                    let vesselColor = (isDrinking || vesselNearMouth)
                         ? HUDAccentState.emerald.color
                         : HUDAccentState.cyan.color
 
                     let roundedVessel = Path(roundedRect: vesselRect, cornerRadius: 12)
-                    context.fill(roundedVessel, with: .color(vesselColor.opacity(0.08)))
+                    context.fill(roundedVessel, with: .color(vesselColor.opacity(0.08 * alpha)))
 
                     drawCornerBrackets(
                         in: &context,
                         rect: vesselRect,
-                        color: vesselColor,
+                        color: vesselColor.opacity(alpha),
                         cornerLength: min(26, max(14, min(vesselRect.width, vesselRect.height) * 0.22)),
                         lineWidth: 2.5,
                         glowRadius: 11
                     )
 
-                    let pct = Int((vessel.confidence * 100).rounded())
+                    let pct = Int((animator.vesselConfidence * 100).rounded())
                     drawFloatingTag(
                         in: &context,
-                        text: "\(vessel.label.uppercased()) · \(pct)%",
+                        text: "\(animator.vesselLabel) · \(pct)%",
                         anchorTopLeft: CGPoint(x: vesselRect.minX, y: max(12, vesselRect.minY - 26)),
-                        accent: vesselColor
+                        accent: vesselColor,
+                        opacity: alpha
                     )
 
-                    if let mouthRect = mouthViewRect {
+                    if let mouthRect = mouthViewRect, animator.mouthAlpha > 0.05 {
                         drawTether(
                             in: &context,
                             from: CGPoint(x: vesselRect.midX, y: vesselRect.minY + vesselRect.height * 0.16),
                             to: CGPoint(x: mouthRect.midX, y: mouthRect.midY),
-                            color: vesselColor,
-                            active: isDrinking || frame.vesselNearMouth,
+                            color: vesselColor.opacity(alpha * animator.mouthAlpha),
+                            active: isDrinking || vesselNearMouth,
                             time: time
                         )
                     }
-                } else if isDrinking, let handRect = handViewRect {
-                    // Glass is occluded against face during active sip: track the drinking hand smoothly
+                }
+
+                // 4. Smooth occlusion handoff bracket during active sip
+                if let handRect = handViewRect, animator.handAlpha > 0.02 {
+                    let alpha = animator.handAlpha
                     let lockColor = HUDAccentState.emerald.color
                     drawCornerBrackets(
                         in: &context,
                         rect: handRect,
-                        color: lockColor.opacity(0.85),
+                        color: lockColor.opacity(0.85 * alpha),
                         cornerLength: 18,
                         lineWidth: 2.0,
                         glowRadius: 9
                     )
                     drawFloatingTag(
                         in: &context,
-                        text: "INTAKE LOCK · TRACKING",
+                        text: "INTAKE LOCK · ACTIVE",
                         anchorTopLeft: CGPoint(x: handRect.minX, y: max(12, handRect.minY - 26)),
-                        accent: lockColor
+                        accent: lockColor,
+                        opacity: alpha
                     )
                 }
 
-                // 4. Smooth 60fps Face ID–style radial sip progress ring around mouth contact zone
+                // 5. Buttery 120fps Face ID radial sip progress ring around mouth
                 if isDrinking {
                     let center: CGPoint
                     if let mouthRect = mouthViewRect {
@@ -365,12 +474,13 @@ struct VisionHUDCanvas: View {
         in context: inout GraphicsContext,
         text: String,
         anchorTopLeft: CGPoint,
-        accent: Color
+        accent: Color,
+        opacity: Double
     ) {
         let resolved = context.resolve(
             Text(text)
                 .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                .foregroundStyle(Color.white)
+                .foregroundStyle(Color.white.opacity(opacity))
         )
         let textSize = resolved.measure(in: CGSize(width: 260, height: 24))
         let pillRect = CGRect(
@@ -381,11 +491,11 @@ struct VisionHUDCanvas: View {
         )
 
         let bgPath = Path(roundedRect: pillRect, cornerRadius: 10)
-        context.fill(bgPath, with: .color(Color.black.opacity(0.62)))
-        context.stroke(bgPath, with: .color(accent.opacity(0.75)), lineWidth: 1.0)
+        context.fill(bgPath, with: .color(Color.black.opacity(0.62 * opacity)))
+        context.stroke(bgPath, with: .color(accent.opacity(0.75 * opacity)), lineWidth: 1.0)
 
         let dotRect = CGRect(x: pillRect.minX + 6, y: pillRect.midY - 2.5, width: 5, height: 5)
-        context.fill(Path(ellipseIn: dotRect), with: .color(accent))
+        context.fill(Path(ellipseIn: dotRect), with: .color(accent.opacity(opacity)))
 
         context.draw(
             resolved,

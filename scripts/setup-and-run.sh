@@ -6,7 +6,7 @@ cd "$ROOT_DIR"
 
 export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
 
-if [ ! -d "$ROOT_DIR/Resources/yolo11n.mlpackage" ]; then
+if [ ! -d "$ROOT_DIR/Resources/yolo11m.mlpackage" ]; then
     echo "Exporting CoreML YOLO11n model (one-time setup)..."
     if command -v uv >/dev/null 2>&1; then
         if [ ! -d "$ROOT_DIR/.venv" ]; then

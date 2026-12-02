@@ -36,20 +36,24 @@ final class CameraPipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
     private var isProcessingFrame = false
     private var isRunning = false
 
-    private var faceSmoother = BoxSmoother(alpha: 0.30, holdDuration: 0.55)
-    private var mouthSmoother = BoxSmoother(alpha: 0.34, holdDuration: 1.50)
-    private var vesselSmoother = BoxSmoother(alpha: 0.26, holdDuration: 0.85)
-    private var handSmoother = BoxSmoother(alpha: 0.32, holdDuration: 0.45)
+    private var faceSmoother = BoxSmoother(alpha: 0.34, holdDuration: 0.60)
+    private var mouthSmoother = BoxSmoother(alpha: 0.38, holdDuration: 1.60)
+    private var vesselSmoother = BoxSmoother(alpha: 0.30, holdDuration: 1.05)
+    private var handSmoother = BoxSmoother(alpha: 0.36, holdDuration: 0.50)
 
-    private var lastVesselLabel: String = "glass"
-    private var lastVesselConfidence: Float = 0
+    // Anti-flicker vessel confirmation + stable label hysteresis
+    private var consecutiveVesselHits: Int = 0
+    private var stableVesselLabel: String = "GLASS"
+    private var stableLabelConfidence: Float = 0
+    private var stableLabelUpdatedAt: TimeInterval = 0
+    private var smoothedConfidence: Float = 0
     private var lastVesselWasFallback = false
     private var lastVesselSeenAt: TimeInterval = 0
 
     private var fpsFrameCount = 0
     private var fpsWindowStart: TimeInterval = CACurrentMediaTime()
     private var measuredFPS: Double = 30.0
-    private var confidenceThreshold: Float = 0.22
+    private var confidenceThreshold: Float = 0.28
 
     private let bufferLock = NSLock()
     private var latestPixelBuffer: CVPixelBuffer?
@@ -90,7 +94,9 @@ final class CameraPipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
                 self.mouthSmoother.reset()
                 self.vesselSmoother.reset()
                 self.handSmoother.reset()
+                self.consecutiveVesselHits = 0
                 self.lastVesselSeenAt = 0
+                self.smoothedConfidence = 0
 
                 if self.yoloRequest == nil {
                     self.loadCoreMLYOLOIfAvailable()
@@ -143,7 +149,7 @@ final class CameraPipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
         let bitmap = NSBitmapImageRep(cgImage: cgImage)
         guard let jpegData = bitmap.representation(
             using: .jpeg,
-            properties: [.compressionFactor: 0.80]
+            properties: [.compressionFactor: 0.82]
         ) else {
             return nil
         }
@@ -247,7 +253,8 @@ final class CameraPipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
                 let vnModel = try VNCoreMLModel(for: mlModel)
 
                 let request = VNCoreMLRequest(model: vnModel)
-                request.imageCropAndScaleOption = .scaleFill
+                // CRITICAL: .scaleFit preserves 16:9 aspect ratio so glasses/cups are never squished
+                request.imageCropAndScaleOption = .scaleFit
                 self.yoloRequest = request
                 updateStatus(.coreMLYOLO(modelName: name))
                 return
@@ -261,7 +268,8 @@ final class CameraPipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
     private func findYOLOModelCandidates(appSupportDir: URL?) -> [(URL, String)] {
         let fm = FileManager.default
         var candidates: [(URL, String)] = []
-        let names = ["yolo11n", "yolo11s", "yolov8n"]
+        // Prefer yolo11m (20M params, ~98 FPS on M5 Pro) > yolo11s > yolo11n
+        let names = ["yolo11m", "yolo11s", "yolo11n", "yolov8n"]
         let exts = ["mlmodelc", "mlpackage"]
 
         for name in names {
@@ -270,26 +278,15 @@ final class CameraPipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
                     candidates.append((url, name))
                 }
             }
-        }
-
-        if let appSupportDir {
-            for name in names {
-                let url = appSupportDir.appendingPathComponent("\(name).mlmodelc")
-                if fm.fileExists(atPath: url.path) {
-                    candidates.append((url, name))
+            if let appSupportDir {
+                let cached = appSupportDir.appendingPathComponent("\(name).mlmodelc")
+                if fm.fileExists(atPath: cached.path) {
+                    candidates.append((cached, name))
                 }
             }
-        }
-
-        let cwd = URL(fileURLWithPath: fm.currentDirectoryPath)
-        let homeRepo = fm.homeDirectoryForCurrentUser.appendingPathComponent("sip-id/Resources")
-        let searchDirs = [
-            cwd.appendingPathComponent("Resources"),
-            homeRepo,
-            cwd
-        ]
-        for dir in searchDirs {
-            for name in names {
+            let cwd = URL(fileURLWithPath: fm.currentDirectoryPath)
+            let homeRepo = fm.homeDirectoryForCurrentUser.appendingPathComponent("sip-id/Resources")
+            for dir in [cwd.appendingPathComponent("Resources"), homeRepo, cwd] {
                 for ext in exts {
                     let url = dir.appendingPathComponent("\(name).\(ext)")
                     if fm.fileExists(atPath: url.path) {
@@ -305,6 +302,17 @@ final class CameraPipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
     private func updateStatus(_ status: DetectorEngineStatus) {
         engineStatus = status
         onEngineStatusChanged?(status)
+    }
+
+    private static func normalizeVesselLabel(_ raw: String) -> String {
+        let id = raw.lowercased()
+        if id.contains("bottle") || id.contains("flask") {
+            return "BOTTLE"
+        }
+        if id.contains("glass") || id.contains("cup") || id.contains("mug") || id.contains("tumbler") {
+            return "GLASS"
+        }
+        return "VESSEL"
     }
 
     // MARK: - Frame Processing
@@ -403,7 +411,6 @@ final class CameraPipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
         let smoothedFace = faceSmoother.update(with: rawFaceRect, timestamp: now)
         let smoothedMouth = mouthSmoother.update(with: rawMouthRect, timestamp: now)
 
-        // Track closest hand to mouth (used both for occlusion-proof sip detection and fallback)
         var closestHandRect: CGRect?
         if let hands = handRequest.results, !hands.isEmpty {
             let handBoxes = hands.compactMap { handBoundingBoxMirrored(from: $0) }
@@ -417,60 +424,83 @@ final class CameraPipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
         }
         let smoothedHand = handSmoother.update(with: closestHandRect, timestamp: now)
 
-        // Parse YOLO11 CoreML vessel detections
-        var detectedVessel: DetectedVessel?
+        // Parse YOLO11m CoreML vessel detections using true objectness confidence
+        var rawCandidate: (label: String, confidence: Float, rect: CGRect, isFallback: Bool)?
 
         if let yoloResults = yoloRequest?.results as? [VNRecognizedObjectObservation] {
-            let matches = yoloResults.compactMap { obs -> (VNRecognizedObjectObservation, VNClassificationObservation)? in
+            let matches = yoloResults.compactMap { obs -> (label: String, confidence: Float, rect: CGRect, score: Float)? in
                 guard let top = obs.labels.first else { return nil }
                 let id = top.identifier.lowercased()
                 let isVessel = Self.vesselKeywords.contains(id)
                     || id.contains("bottle")
                     || id.contains("cup")
                     || id.contains("glass")
-                guard isVessel, top.confidence >= confidenceThreshold else { return nil }
-                return (obs, top)
+                guard isVessel else { return nil }
+
+                let conf = min(obs.confidence, top.confidence)
+                guard conf >= confidenceThreshold else { return nil }
+
+                let rect = CoordinateMapper.visionToMirroredTopLeft(obs.boundingBox)
+                let area = rect.width * rect.height
+                // Reject tiny background clutter far behind the user
+                guard area >= 0.006 else { return nil }
+
+                // Prefer confident vessels that are larger (foreground) and closer to the user's hands/mouth
+                var priorityScore = conf + Float(min(0.18, area * 1.4))
+                if let hand = smoothedHand, rect.intersects(hand.insetBy(dx: -0.08, dy: -0.08)) {
+                    priorityScore += 0.25
+                }
+                if let mouth = smoothedMouth {
+                    let dist = Float(CoordinateMapper.centerDistance(rect, mouth))
+                    priorityScore += max(0, 0.20 - dist * 0.35)
+                }
+                return (Self.normalizeVesselLabel(id), conf, rect, priorityScore)
             }
 
-            if let best = matches.max(by: { $0.1.confidence < $1.1.confidence }) {
-                let rect = CoordinateMapper.visionToMirroredTopLeft(best.0.boundingBox)
-                detectedVessel = DetectedVessel(
-                    label: best.1.identifier,
-                    confidence: best.1.confidence,
-                    rect: rect,
-                    isHandFallback: false
-                )
+            if let best = matches.max(by: { $0.score < $1.score }) {
+                rawCandidate = (best.label, best.confidence, best.rect, false)
             }
         }
 
-        if detectedVessel == nil, yoloRequest == nil, let mouth = smoothedMouth, let hand = smoothedHand {
+        if rawCandidate == nil, yoloRequest == nil, let mouth = smoothedMouth, let hand = smoothedHand {
             if CoordinateMapper.isHandAtMouth(hand: hand, mouth: mouth, face: smoothedFace) {
-                detectedVessel = DetectedVessel(
-                    label: "vessel (hand)",
-                    confidence: 0.72,
-                    rect: hand,
-                    isHandFallback: true
-                )
+                rawCandidate = ("VESSEL", 0.72, hand, true)
             }
         }
 
-        let smoothedVesselRect = vesselSmoother.update(with: detectedVessel?.rect, timestamp: now)
+        // Temporal confirmation: require 2 consecutive hits to start a new lock (eliminates 1-frame glitches)
+        let confirmedRawRect: CGRect?
+        if let cand = rawCandidate {
+            consecutiveVesselHits = min(10, consecutiveVesselHits + 1)
+            let alreadyLocked = (now - lastVesselSeenAt) <= 1.05
+            if alreadyLocked || consecutiveVesselHits >= 2 {
+                confirmedRawRect = cand.rect
+                // Label hysteresis: don't flip-flop GLASS <-> BOTTLE unless strong override or stale
+                let labelAge = now - stableLabelUpdatedAt
+                if cand.label == stableVesselLabel || labelAge > 1.8 || cand.confidence > (stableLabelConfidence + 0.18) {
+                    stableVesselLabel = cand.label
+                    stableLabelConfidence = cand.confidence
+                    stableLabelUpdatedAt = now
+                }
+                smoothedConfidence = smoothedConfidence == 0
+                    ? cand.confidence
+                    : (smoothedConfidence * 0.72 + cand.confidence * 0.28)
+                lastVesselWasFallback = cand.isFallback
+                lastVesselSeenAt = now
+            } else {
+                confirmedRawRect = nil
+            }
+        } else {
+            consecutiveVesselHits = 0
+            confirmedRawRect = nil
+        }
+
+        let smoothedVesselRect = vesselSmoother.update(with: confirmedRawRect, timestamp: now)
         let finalVessel: DetectedVessel?
-        if let v = detectedVessel, let rect = smoothedVesselRect {
-            lastVesselLabel = v.label
-            lastVesselConfidence = v.confidence
-            lastVesselWasFallback = v.isHandFallback
-            lastVesselSeenAt = now
+        if let rect = smoothedVesselRect, (now - lastVesselSeenAt) <= 1.05 {
             finalVessel = DetectedVessel(
-                label: v.label,
-                confidence: v.confidence,
-                rect: rect,
-                isHandFallback: v.isHandFallback
-            )
-        } else if let rect = smoothedVesselRect, (now - lastVesselSeenAt) <= 0.85 {
-            finalVessel = DetectedVessel(
-                label: lastVesselLabel,
-                confidence: lastVesselConfidence,
+                label: stableVesselLabel,
+                confidence: smoothedConfidence,
                 rect: rect,
                 isHandFallback: lastVesselWasFallback
             )

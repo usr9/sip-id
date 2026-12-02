@@ -155,7 +155,7 @@ final class SettingsStore: ObservableObject {
         }
 
         let storedConf = defaults.double(forKey: Keys.detectorConfidenceThreshold)
-        self.detectorConfidenceThreshold = storedConf > 0.05 ? storedConf : 0.22
+        self.detectorConfidenceThreshold = storedConf > 0.05 ? storedConf : 0.28
 
         self.streakCount = defaults.integer(forKey: Keys.streakCount)
 
