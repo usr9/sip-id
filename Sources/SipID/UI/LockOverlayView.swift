@@ -48,8 +48,10 @@ struct LockOverlayView: View {
             .animation(.easeInOut(duration: 0.45), value: appState.phase.statusTitle)
 
             // 2. Main centered VisionOS HUD stack
-            VStack(spacing: 20) {
+            VStack(spacing: 16) {
                 topStatusIsland
+
+                pipelineStepperBar
 
                 viewfinderCard
                     .modifier(ShakeEffect(animatableData: appState.rejectShakeValue))
@@ -153,6 +155,66 @@ struct LockOverlayView: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
         .background(.white.opacity(0.08), in: Capsule())
+    }
+
+    // MARK: - 4-Step Pipeline Stepper
+
+    private var pipelineStepperBar: some View {
+        let faceSeen = appState.latestFrame?.faceRect != nil
+        let step = appState.phase.pipelineStepIndex
+        let steps: [(String, Bool, Bool)] = [
+            ("1. FACE", faceSeen || step >= 1, step == 0 && !faceSeen),
+            ("2. VESSEL", step >= 1, step == 0 && faceSeen),
+            ("3. SIP CAPTURE", step >= 3, step == 2),
+            ("4. AI VERIFY", step >= 4, step == 3)
+        ]
+
+        return HStack(spacing: 10) {
+            ForEach(0..<steps.count, id: \.self) { idx in
+                let item = steps[idx]
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(
+                            item.1 ? HUDAccentState.emerald.color :
+                            item.2 ? accentColor :
+                            Color.white.opacity(0.22)
+                        )
+                        .frame(width: 7, height: 7)
+                        .shadow(color: (item.1 || item.2) ? accentColor.opacity(0.8) : .clear, radius: 5)
+
+                    Text(item.0)
+                        .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                        .foregroundStyle(
+                            item.1 ? Color.white :
+                            item.2 ? accentColor :
+                            Color.white.opacity(0.42)
+                        )
+                }
+                .padding(.horizontal, 11)
+                .padding(.vertical, 5)
+                .background(
+                    (item.2 ? accentColor.opacity(0.16) : Color.white.opacity(item.1 ? 0.09 : 0.04)),
+                    in: Capsule()
+                )
+                .overlay(
+                    Capsule()
+                        .stroke(
+                            item.2 ? accentColor.opacity(0.65) :
+                            item.1 ? HUDAccentState.emerald.color.opacity(0.45) :
+                            Color.white.opacity(0.08),
+                            lineWidth: 1
+                        )
+                )
+
+                if idx < steps.count - 1 {
+                    Rectangle()
+                        .fill(item.1 ? HUDAccentState.emerald.color.opacity(0.45) : Color.white.opacity(0.12))
+                        .frame(width: 18, height: 1.2)
+                }
+            }
+        }
+        .animation(.spring(response: 0.32, dampingFraction: 0.8), value: step)
+        .animation(.easeInOut(duration: 0.25), value: faceSeen)
     }
 
     // MARK: - Floating Glass Viewfinder

@@ -1,3 +1,4 @@
+import QuartzCore
 import SwiftUI
 
 extension HUDAccentState {
@@ -29,8 +30,20 @@ struct VisionHUDCanvas: View {
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { timeline in
             let time = timeline.date.timeIntervalSinceReferenceDate
+            let mediaNow = CACurrentMediaTime()
+
             Canvas { context, size in
                 let accent = phase.accentState.color
+                let isDrinking: Bool
+                let smoothProgress: Double
+                if case .drinking(let fallbackProgress, _, let startedAt, let totalDuration) = phase {
+                    isDrinking = true
+                    let liveProgress = min(1.0, max(0.02, (mediaNow - startedAt) / max(0.1, totalDuration)))
+                    smoothProgress = max(fallbackProgress * 0.85, liveProgress)
+                } else {
+                    isDrinking = false
+                    smoothProgress = 0
+                }
 
                 drawViewfinderTicks(in: &context, size: size, color: Color.white.opacity(0.24))
                 drawScanSweep(in: &context, size: size, time: time, accent: accent)
@@ -46,10 +59,13 @@ struct VisionHUDCanvas: View {
                 let vesselViewRect = frame.vessel.map {
                     CoordinateMapper.viewRect(fromMirroredNormalized: $0.rect, videoSize: frame.videoSize, in: size)
                 }
+                let handViewRect = frame.handRect.map {
+                    CoordinateMapper.viewRect(fromMirroredNormalized: $0, videoSize: frame.videoSize, in: size)
+                }
 
                 // 1. Face tracking brackets + subtle Apple Vision landmark geometry
                 if let faceRect = faceViewRect {
-                    let faceColor: Color = frame.vesselNearMouth
+                    let faceColor: Color = (isDrinking || frame.vesselNearMouth)
                         ? HUDAccentState.emerald.color
                         : Color.white.opacity(0.88)
 
@@ -64,12 +80,11 @@ struct VisionHUDCanvas: View {
 
                     drawFloatingTag(
                         in: &context,
-                        text: frame.vesselNearMouth ? "SUBJECT · INTAKE" : "SUBJECT · LOCKED",
+                        text: isDrinking ? "SUBJECT · SIPPING" : "SUBJECT · LOCKED",
                         anchorTopLeft: CGPoint(x: faceRect.minX, y: max(12, faceRect.minY - 26)),
                         accent: faceColor
                     )
 
-                    // Subtle Apple Vision lip contour + eye anchor dots
                     if !frame.lipPoints.isEmpty {
                         let mappedLips = frame.lipPoints.map {
                             CoordinateMapper.viewPoint(fromMirroredNormalized: $0, videoSize: frame.videoSize, in: size)
@@ -94,9 +109,9 @@ struct VisionHUDCanvas: View {
                 // 2. Precision mouth target reticle
                 if let mouthRect = mouthViewRect {
                     let mouthCenter = CGPoint(x: mouthRect.midX, y: mouthRect.midY)
-                    let pulse = 1.0 + 0.08 * sin(time * 4.2)
+                    let pulse = 1.0 + 0.08 * sin(time * 4.5)
                     let baseRadius = max(16, min(32, max(mouthRect.width, mouthRect.height) * 0.65)) * pulse
-                    let reticleColor = frame.vesselNearMouth ? HUDAccentState.emerald.color : accent
+                    let reticleColor = (isDrinking || frame.vesselNearMouth) ? HUDAccentState.emerald.color : accent
 
                     let outerRing = CGRect(
                         x: mouthCenter.x - baseRadius,
@@ -106,11 +121,10 @@ struct VisionHUDCanvas: View {
                     )
                     context.stroke(
                         Path(ellipseIn: outerRing),
-                        with: .color(reticleColor.opacity(0.50)),
+                        with: .color(reticleColor.opacity(0.52)),
                         style: StrokeStyle(lineWidth: 1.2, dash: [4, 4])
                     )
 
-                    // 4 fine crosshair ticks
                     let tickInner = baseRadius + 2
                     let tickOuter = baseRadius + 7
                     var ticks = Path()
@@ -122,16 +136,15 @@ struct VisionHUDCanvas: View {
                     ticks.addLine(to: CGPoint(x: mouthCenter.x, y: mouthCenter.y - tickInner))
                     ticks.move(to: CGPoint(x: mouthCenter.x, y: mouthCenter.y + tickInner))
                     ticks.addLine(to: CGPoint(x: mouthCenter.x, y: mouthCenter.y + tickOuter))
-                    context.stroke(ticks, with: .color(reticleColor.opacity(0.75)), lineWidth: 1.2)
+                    context.stroke(ticks, with: .color(reticleColor.opacity(0.78)), lineWidth: 1.2)
                 }
 
-                // 3. Vessel (bottle / cup) brackets + confidence telemetry pill
+                // 3. Vessel brackets (or smooth intake-hand lock if glass is occluded against the lips mid-sip!)
                 if let vessel = frame.vessel, let vesselRect = vesselViewRect {
-                    let vesselColor = frame.vesselNearMouth
+                    let vesselColor = (isDrinking || frame.vesselNearMouth)
                         ? HUDAccentState.emerald.color
                         : HUDAccentState.cyan.color
 
-                    // Soft translucent interior tint
                     let roundedVessel = Path(roundedRect: vesselRect, cornerRadius: 12)
                     context.fill(roundedVessel, with: .color(vesselColor.opacity(0.08)))
 
@@ -145,49 +158,44 @@ struct VisionHUDCanvas: View {
                     )
 
                     let pct = Int((vessel.confidence * 100).rounded())
-                    let tagText = "\(vessel.label.uppercased()) · \(pct)%"
                     drawFloatingTag(
                         in: &context,
-                        text: tagText,
+                        text: "\(vessel.label.uppercased()) · \(pct)%",
                         anchorTopLeft: CGPoint(x: vesselRect.minX, y: max(12, vesselRect.minY - 26)),
                         accent: vesselColor
                     )
 
-                    // 4. Proximity tether between vessel rim and mouth reticle
                     if let mouthRect = mouthViewRect {
-                        let mouthCenter = CGPoint(x: mouthRect.midX, y: mouthRect.midY)
-                        let rimPoint = CGPoint(x: vesselRect.midX, y: vesselRect.minY + vesselRect.height * 0.16)
-                        let tetherColor = frame.vesselNearMouth
-                            ? HUDAccentState.emerald.color
-                            : HUDAccentState.cyan.color
-
-                        var tether = Path()
-                        tether.move(to: rimPoint)
-                        let control = CGPoint(
-                            x: (rimPoint.x + mouthCenter.x) * 0.5,
-                            y: min(rimPoint.y, mouthCenter.y) - 24
+                        drawTether(
+                            in: &context,
+                            from: CGPoint(x: vesselRect.midX, y: vesselRect.minY + vesselRect.height * 0.16),
+                            to: CGPoint(x: mouthRect.midX, y: mouthRect.midY),
+                            color: vesselColor,
+                            active: isDrinking || frame.vesselNearMouth,
+                            time: time
                         )
-                        tether.addQuadCurve(to: mouthCenter, control: control)
-
-                        context.stroke(
-                            tether,
-                            with: .color(tetherColor.opacity(0.75)),
-                            style: StrokeStyle(
-                                lineWidth: frame.vesselNearMouth ? 2.0 : 1.4,
-                                lineCap: .round,
-                                dash: [6, 5],
-                                dashPhase: -CGFloat(time * 36)
-                            )
-                        )
-
-                        // Glowing endpoint dot on vessel rim
-                        let rimDot = CGRect(x: rimPoint.x - 3.5, y: rimPoint.y - 3.5, width: 7, height: 7)
-                        context.fill(Path(ellipseIn: rimDot), with: .color(tetherColor))
                     }
+                } else if isDrinking, let handRect = handViewRect {
+                    // Glass is occluded against face during active sip: track the drinking hand smoothly
+                    let lockColor = HUDAccentState.emerald.color
+                    drawCornerBrackets(
+                        in: &context,
+                        rect: handRect,
+                        color: lockColor.opacity(0.85),
+                        cornerLength: 18,
+                        lineWidth: 2.0,
+                        glowRadius: 9
+                    )
+                    drawFloatingTag(
+                        in: &context,
+                        text: "INTAKE LOCK · TRACKING",
+                        anchorTopLeft: CGPoint(x: handRect.minX, y: max(12, handRect.minY - 26)),
+                        accent: lockColor
+                    )
                 }
 
-                // 5. Face ID–style radial sip progress ring around mouth contact zone
-                if case .drinking(let progress, _) = phase {
+                // 4. Smooth 60fps Face ID–style radial sip progress ring around mouth contact zone
+                if isDrinking {
                     let center: CGPoint
                     if let mouthRect = mouthViewRect {
                         center = CGPoint(x: mouthRect.midX, y: mouthRect.midY)
@@ -200,8 +208,8 @@ struct VisionHUDCanvas: View {
                     drawSipProgressRing(
                         in: &context,
                         center: center,
-                        radius: 48,
-                        progress: progress,
+                        radius: 52,
+                        progress: smoothProgress,
                         color: HUDAccentState.emerald.color
                     )
                 }
@@ -212,27 +220,54 @@ struct VisionHUDCanvas: View {
 
     // MARK: - Drawing Primitives
 
+    private func drawTether(
+        in context: inout GraphicsContext,
+        from rimPoint: CGPoint,
+        to mouthCenter: CGPoint,
+        color: Color,
+        active: Bool,
+        time: TimeInterval
+    ) {
+        var tether = Path()
+        tether.move(to: rimPoint)
+        let control = CGPoint(
+            x: (rimPoint.x + mouthCenter.x) * 0.5,
+            y: min(rimPoint.y, mouthCenter.y) - 24
+        )
+        tether.addQuadCurve(to: mouthCenter, control: control)
+
+        context.stroke(
+            tether,
+            with: .color(color.opacity(0.78)),
+            style: StrokeStyle(
+                lineWidth: active ? 2.2 : 1.4,
+                lineCap: .round,
+                dash: [6, 5],
+                dashPhase: -CGFloat(time * 38)
+            )
+        )
+
+        let rimDot = CGRect(x: rimPoint.x - 3.5, y: rimPoint.y - 3.5, width: 7, height: 7)
+        context.fill(Path(ellipseIn: rimDot), with: .color(color))
+    }
+
     private func drawViewfinderTicks(in context: inout GraphicsContext, size: CGSize, color: Color) {
         let inset: CGFloat = 18
         let len: CGFloat = 14
         var p = Path()
 
-        // Top-left
         p.move(to: CGPoint(x: inset, y: inset + len))
         p.addLine(to: CGPoint(x: inset, y: inset))
         p.addLine(to: CGPoint(x: inset + len, y: inset))
 
-        // Top-right
         p.move(to: CGPoint(x: size.width - inset - len, y: inset))
         p.addLine(to: CGPoint(x: size.width - inset, y: inset))
         p.addLine(to: CGPoint(x: size.width - inset, y: inset + len))
 
-        // Bottom-left
         p.move(to: CGPoint(x: inset, y: size.height - inset - len))
         p.addLine(to: CGPoint(x: inset, y: size.height - inset))
         p.addLine(to: CGPoint(x: inset + len, y: size.height - inset))
 
-        // Bottom-right
         p.move(to: CGPoint(x: size.width - inset - len, y: size.height - inset))
         p.addLine(to: CGPoint(x: size.width - inset, y: size.height - inset))
         p.addLine(to: CGPoint(x: size.width - inset, y: size.height - inset - len))
@@ -296,25 +331,21 @@ struct VisionHUDCanvas: View {
         let l = cornerLength
         var path = Path()
 
-        // Top-left
         path.move(to: CGPoint(x: rect.minX, y: rect.minY + l))
         path.addLine(to: CGPoint(x: rect.minX, y: rect.minY + r))
         path.addQuadCurve(to: CGPoint(x: rect.minX + r, y: rect.minY), control: CGPoint(x: rect.minX, y: rect.minY))
         path.addLine(to: CGPoint(x: rect.minX + l, y: rect.minY))
 
-        // Top-right
         path.move(to: CGPoint(x: rect.maxX - l, y: rect.minY))
         path.addLine(to: CGPoint(x: rect.maxX - r, y: rect.minY))
         path.addQuadCurve(to: CGPoint(x: rect.maxX, y: rect.minY + r), control: CGPoint(x: rect.maxX, y: rect.minY))
         path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY + l))
 
-        // Bottom-right
         path.move(to: CGPoint(x: rect.maxX, y: rect.maxY - l))
         path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - r))
         path.addQuadCurve(to: CGPoint(x: rect.maxX - r, y: rect.maxY), control: CGPoint(x: rect.maxX, y: rect.maxY))
         path.addLine(to: CGPoint(x: rect.maxX - l, y: rect.maxY))
 
-        // Bottom-left
         path.move(to: CGPoint(x: rect.minX + l, y: rect.maxY))
         path.addLine(to: CGPoint(x: rect.minX + r, y: rect.maxY))
         path.addQuadCurve(to: CGPoint(x: rect.minX, y: rect.maxY - r), control: CGPoint(x: rect.minX, y: rect.maxY))
@@ -322,13 +353,11 @@ struct VisionHUDCanvas: View {
 
         let style = StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round)
 
-        // Outer soft bloom pass
         context.drawLayer { glowLayer in
             glowLayer.addFilter(.blur(radius: glowRadius))
             glowLayer.stroke(path, with: .color(color.opacity(0.65)), style: StrokeStyle(lineWidth: lineWidth + 2.5, lineCap: .round))
         }
 
-        // Crisp foreground stroke
         context.stroke(path, with: .color(color), style: style)
     }
 
@@ -375,14 +404,12 @@ struct VisionHUDCanvas: View {
         let clamped = max(0.02, min(1.0, progress))
         let ringRect = CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)
 
-        // Translucent track
         context.stroke(
             Path(ellipseIn: ringRect),
             with: .color(Color.white.opacity(0.18)),
-            style: StrokeStyle(lineWidth: 4.0)
+            style: StrokeStyle(lineWidth: 4.5)
         )
 
-        // Active arc
         var arc = Path()
         arc.addArc(
             center: center,
@@ -393,10 +420,10 @@ struct VisionHUDCanvas: View {
         )
 
         context.drawLayer { glowLayer in
-            glowLayer.addFilter(.blur(radius: 8))
-            glowLayer.stroke(arc, with: .color(color.opacity(0.8)), style: StrokeStyle(lineWidth: 7, lineCap: .round))
+            glowLayer.addFilter(.blur(radius: 9))
+            glowLayer.stroke(arc, with: .color(color.opacity(0.82)), style: StrokeStyle(lineWidth: 8, lineCap: .round))
         }
 
-        context.stroke(arc, with: .color(color), style: StrokeStyle(lineWidth: 4.5, lineCap: .round))
+        context.stroke(arc, with: .color(color), style: StrokeStyle(lineWidth: 5.0, lineCap: .round))
     }
 }

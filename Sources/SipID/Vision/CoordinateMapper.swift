@@ -78,19 +78,38 @@ enum CoordinateMapper {
         hypot(a.midX - b.midX, a.midY - b.midY)
     }
 
-    static func isVesselAtMouth(vessel: CGRect, mouth: CGRect, face: CGRect?) -> Bool {
-        let expansionX = max(mouth.width * 0.90, 0.048)
-        let expansionY = max(mouth.height * 1.45, 0.058)
-        let mouthZone = mouth.insetBy(dx: -expansionX, dy: -expansionY)
+    /// Generous approach zone around the mouth/chin so sip capture arms BEFORE the glass
+    /// gets pressed directly against the face (where clear glasses often get occluded).
+    static func isVesselApproachingMouth(vessel: CGRect, mouth: CGRect, face: CGRect?) -> Bool {
+        let faceWidth = face?.width ?? 0.22
+        let faceHeight = face?.height ?? 0.30
 
-        if vessel.intersects(mouthZone) {
+        let approachZone = CGRect(
+            x: mouth.midX - max(mouth.width * 1.6, faceWidth * 0.62),
+            y: mouth.midY - max(mouth.height * 1.9, faceHeight * 0.34),
+            width: max(mouth.width * 3.2, faceWidth * 1.24),
+            height: max(mouth.height * 4.2, faceHeight * 0.78)
+        )
+
+        if vessel.intersects(approachZone) {
             return true
         }
 
-        let rimPoint = CGPoint(x: vessel.midX, y: vessel.minY + vessel.height * 0.18)
+        // Check vessel top rim (cup lip / bottle neck) distance to mouth center
+        let rimPoint = CGPoint(x: vessel.midX, y: vessel.minY + vessel.height * 0.14)
         let mouthCenter = CGPoint(x: mouth.midX, y: mouth.midY)
         let rimDistance = hypot(rimPoint.x - mouthCenter.x, rimPoint.y - mouthCenter.y)
-        let faceScale = face?.width ?? 0.22
-        return rimDistance < max(faceScale * 0.55, 0.115)
+        return rimDistance < max(faceWidth * 0.78, 0.16)
+    }
+
+    /// True if a hand is raised close to the mouth/lower-face zone (catches drinking even when
+    /// a clear glass becomes temporarily invisible against the user's face).
+    static func isHandAtMouth(hand: CGRect, mouth: CGRect, face: CGRect?) -> Bool {
+        let faceWidth = face?.width ?? 0.22
+        let mouthZone = mouth.insetBy(
+            dx: -max(mouth.width * 1.4, faceWidth * 0.52),
+            dy: -max(mouth.height * 1.9, faceWidth * 0.45)
+        )
+        return hand.intersects(mouthZone) || centerDistance(hand, mouth) < max(faceWidth * 0.68, 0.15)
     }
 }

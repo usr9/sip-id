@@ -253,9 +253,6 @@ final class AppState: ObservableObject {
             SoundFX.shared.playVesselAcquired()
         }
 
-        if step.abortedPartialSip {
-            proofFrames = []
-        }
 
         if step.shouldCaptureFrame {
             if let snapshot = cameraPipeline.captureProofSnapshot(

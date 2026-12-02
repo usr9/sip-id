@@ -36,11 +36,12 @@ final class CameraPipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
     private var isProcessingFrame = false
     private var isRunning = false
 
-    private var faceSmoother = BoxSmoother(alpha: 0.36, holdDuration: 0.48)
-    private var mouthSmoother = BoxSmoother(alpha: 0.40, holdDuration: 1.25)
-    private var vesselSmoother = BoxSmoother(alpha: 0.32, holdDuration: 0.45)
+    private var faceSmoother = BoxSmoother(alpha: 0.30, holdDuration: 0.55)
+    private var mouthSmoother = BoxSmoother(alpha: 0.34, holdDuration: 1.50)
+    private var vesselSmoother = BoxSmoother(alpha: 0.26, holdDuration: 0.85)
+    private var handSmoother = BoxSmoother(alpha: 0.32, holdDuration: 0.45)
 
-    private var lastVesselLabel: String = "bottle"
+    private var lastVesselLabel: String = "glass"
     private var lastVesselConfidence: Float = 0
     private var lastVesselWasFallback = false
     private var lastVesselSeenAt: TimeInterval = 0
@@ -48,7 +49,7 @@ final class CameraPipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
     private var fpsFrameCount = 0
     private var fpsWindowStart: TimeInterval = CACurrentMediaTime()
     private var measuredFPS: Double = 30.0
-    private var confidenceThreshold: Float = 0.35
+    private var confidenceThreshold: Float = 0.22
 
     private let bufferLock = NSLock()
     private var latestPixelBuffer: CVPixelBuffer?
@@ -71,7 +72,7 @@ final class CameraPipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
 
     func setConfidenceThreshold(_ threshold: Double) {
         visionQueue.async { [weak self] in
-            self?.confidenceThreshold = Float(max(0.1, min(0.95, threshold)))
+            self?.confidenceThreshold = Float(max(0.10, min(0.95, threshold)))
         }
     }
 
@@ -88,6 +89,7 @@ final class CameraPipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
                 self.faceSmoother.reset()
                 self.mouthSmoother.reset()
                 self.vesselSmoother.reset()
+                self.handSmoother.reset()
                 self.lastVesselSeenAt = 0
 
                 if self.yoloRequest == nil {
@@ -141,7 +143,7 @@ final class CameraPipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
         let bitmap = NSBitmapImageRep(cgImage: cgImage)
         guard let jpegData = bitmap.representation(
             using: .jpeg,
-            properties: [.compressionFactor: 0.78]
+            properties: [.compressionFactor: 0.80]
         ) else {
             return nil
         }
@@ -262,7 +264,6 @@ final class CameraPipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
         let names = ["yolo11n", "yolo11s", "yolov8n"]
         let exts = ["mlmodelc", "mlpackage"]
 
-        // 1. Embedded in SipID.app/Contents/Resources
         for name in names {
             for ext in exts {
                 if let url = Bundle.main.url(forResource: name, withExtension: ext) {
@@ -271,7 +272,6 @@ final class CameraPipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
             }
         }
 
-        // 2. Cached compiled models in ~/Library/Application Support/SipID
         if let appSupportDir {
             for name in names {
                 let url = appSupportDir.appendingPathComponent("\(name).mlmodelc")
@@ -281,7 +281,6 @@ final class CameraPipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
             }
         }
 
-        // 3. Repo Resources folder (works when launched from terminal or bundle sibling)
         let cwd = URL(fileURLWithPath: fm.currentDirectoryPath)
         let homeRepo = fm.homeDirectoryForCurrentUser.appendingPathComponent("sip-id/Resources")
         let searchDirs = [
@@ -404,6 +403,21 @@ final class CameraPipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
         let smoothedFace = faceSmoother.update(with: rawFaceRect, timestamp: now)
         let smoothedMouth = mouthSmoother.update(with: rawMouthRect, timestamp: now)
 
+        // Track closest hand to mouth (used both for occlusion-proof sip detection and fallback)
+        var closestHandRect: CGRect?
+        if let hands = handRequest.results, !hands.isEmpty {
+            let handBoxes = hands.compactMap { handBoundingBoxMirrored(from: $0) }
+            if let mouth = smoothedMouth {
+                closestHandRect = handBoxes.min(by: {
+                    CoordinateMapper.centerDistance($0, mouth) < CoordinateMapper.centerDistance($1, mouth)
+                })
+            } else {
+                closestHandRect = handBoxes.first
+            }
+        }
+        let smoothedHand = handSmoother.update(with: closestHandRect, timestamp: now)
+
+        // Parse YOLO11 CoreML vessel detections
         var detectedVessel: DetectedVessel?
 
         if let yoloResults = yoloRequest?.results as? [VNRecognizedObjectObservation] {
@@ -429,19 +443,14 @@ final class CameraPipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
             }
         }
 
-        if detectedVessel == nil, yoloRequest == nil, let mouth = smoothedMouth,
-           let hands = handRequest.results, !hands.isEmpty {
-            for hand in hands {
-                if let handBox = handBoundingBoxMirrored(from: hand),
-                   CoordinateMapper.centerDistance(handBox, mouth) < 0.28 {
-                    detectedVessel = DetectedVessel(
-                        label: "vessel (hand)",
-                        confidence: 0.72,
-                        rect: handBox,
-                        isHandFallback: true
-                    )
-                    break
-                }
+        if detectedVessel == nil, yoloRequest == nil, let mouth = smoothedMouth, let hand = smoothedHand {
+            if CoordinateMapper.isHandAtMouth(hand: hand, mouth: mouth, face: smoothedFace) {
+                detectedVessel = DetectedVessel(
+                    label: "vessel (hand)",
+                    confidence: 0.72,
+                    rect: hand,
+                    isHandFallback: true
+                )
             }
         }
 
@@ -458,7 +467,7 @@ final class CameraPipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
                 rect: rect,
                 isHandFallback: v.isHandFallback
             )
-        } else if let rect = smoothedVesselRect, (now - lastVesselSeenAt) <= 0.45 {
+        } else if let rect = smoothedVesselRect, (now - lastVesselSeenAt) <= 0.85 {
             finalVessel = DetectedVessel(
                 label: lastVesselLabel,
                 confidence: lastVesselConfidence,
@@ -470,10 +479,17 @@ final class CameraPipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
         }
 
         var nearMouth = false
+        var handNearMouth = false
         var proximity: CGFloat?
-        if let mouth = smoothedMouth, let vessel = finalVessel {
-            proximity = CoordinateMapper.centerDistance(vessel.rect, mouth)
-            nearMouth = CoordinateMapper.isVesselAtMouth(vessel: vessel.rect, mouth: mouth, face: smoothedFace)
+
+        if let mouth = smoothedMouth {
+            if let vessel = finalVessel {
+                proximity = CoordinateMapper.centerDistance(vessel.rect, mouth)
+                nearMouth = CoordinateMapper.isVesselApproachingMouth(vessel: vessel.rect, mouth: mouth, face: smoothedFace)
+            }
+            if let hand = smoothedHand {
+                handNearMouth = CoordinateMapper.isHandAtMouth(hand: hand, mouth: mouth, face: smoothedFace)
+            }
         }
 
         let trackingFrame = VisionTrackingFrame(
@@ -484,7 +500,9 @@ final class CameraPipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
             lipPoints: lipPoints,
             eyePoints: eyePoints,
             vessel: finalVessel,
+            handRect: smoothedHand,
             vesselNearMouth: nearMouth,
+            handNearMouth: handNearMouth,
             proximityNormalized: proximity,
             fps: measuredFPS
         )
@@ -512,9 +530,9 @@ final class CameraPipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
 
     private func handBoundingBoxMirrored(from observation: VNHumanHandPoseObservation) -> CGRect? {
         guard let recognized = try? observation.recognizedPoints(.all) else { return nil }
-        let confident = recognized.values.filter { $0.confidence > 0.35 }
+        let confident = recognized.values.filter { $0.confidence > 0.30 }
         guard confident.count >= 4 else { return nil }
         let pts = confident.map { CoordinateMapper.visionToMirroredTopLeft($0.location) }
-        return boundingRect(of: pts, padding: 0.025)
+        return boundingRect(of: pts, padding: 0.03)
     }
 }
