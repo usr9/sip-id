@@ -22,8 +22,6 @@
     <string>1</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
-    <key>LSUIElement</key>
-    <true/>
     <key>NSCameraUsageDescription</key>
     <string>SipID uses your webcam with Apple Vision and CoreML to verify that you took a drink of water.</string>
     <key>NSHighResolutionCapable</key>

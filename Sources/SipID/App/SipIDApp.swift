@@ -1,21 +1,40 @@
 import AppKit
 import SwiftUI
 
+final class SipIDAppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps: true)
+
+        if CommandLine.arguments.contains("--lock-now") {
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                AppState.shared.triggerLockNow()
+            }
+        }
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        false
+    }
+}
+
 @main
 struct SipIDApp: App {
+    @NSApplicationDelegateAdaptor(SipIDAppDelegate.self) var appDelegate
     @StateObject private var appState = AppState.shared
 
     var body: some Scene {
+        Window("SipID", id: "dashboard") {
+            DashboardWindowView(appState: appState)
+        }
+        .windowResizability(.contentSize)
+        .defaultSize(width: 420, height: 500)
+
         MenuBarExtra {
             MenuBarPopoverView(appState: appState)
         } label: {
-            HStack(spacing: 4) {
-                Image(systemName: appState.isLocked ? "drop.fill" : "drop.circle.fill")
-                if !appState.isPaused {
-                    Text(appState.isLocked ? "SIP" : appState.formattedCountdown)
-                        .monospacedDigit()
-                }
-            }
+            Image(systemName: appState.isLocked ? "drop.fill" : "drop.circle.fill")
         }
         .menuBarExtraStyle(.window)
     }
