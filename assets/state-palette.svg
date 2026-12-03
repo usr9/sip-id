@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="116" viewBox="0 0 1200 116" role="img" aria-label="SipID biometric HUD state palette">
+  <rect x="4" y="4" width="1192" height="108" rx="20" fill="#060A12" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1.2"/>
+  
+          <g>
+            <rect x="18" y="18" width="220" height="80" rx="16" fill="#0C1422" stroke="#FFBD4D" stroke-opacity="0.52" stroke-width="1.3"/>
+            <rect x="34" y="18" width="52" height="2.4" rx="1.2" fill="#FFBD4D"/>
+            <circle cx="42" cy="44" r="6" fill="#FFBD4D"/>
+            <circle cx="42" cy="44" r="11" fill="#FFBD4D" fill-opacity="0.18"/>
+            <text x="62" y="48" fill="#FFFFFF" font-family="'SF Mono', ui-monospace, 'Cascadia Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="11.5" font-weight="800" letter-spacing="0.6">SCANNING</text>
+            <text x="62" y="68" fill="#9BB1CC" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="500">Show your glass</text>
+            <text x="62" y="86" fill="#FFBD4D" font-family="'SF Mono', ui-monospace, 'Cascadia Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10" font-weight="700">#FFBD4D</text>
+          </g>
+        
+          <g>
+            <rect x="254" y="18" width="220" height="80" rx="16" fill="#0C1422" stroke="#4DDBFF" stroke-opacity="0.52" stroke-width="1.3"/>
+            <rect x="270" y="18" width="52" height="2.4" rx="1.2" fill="#4DDBFF"/>
+            <circle cx="278" cy="44" r="6" fill="#4DDBFF"/>
+            <circle cx="278" cy="44" r="11" fill="#4DDBFF" fill-opacity="0.18"/>
+            <text x="298" y="48" fill="#FFFFFF" font-family="'SF Mono', ui-monospace, 'Cascadia Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="11.5" font-weight="800" letter-spacing="0.6">VESSEL LOCKED</text>
+            <text x="298" y="68" fill="#9BB1CC" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="500">Raise glass to lips</text>
+            <text x="298" y="86" fill="#4DDBFF" font-family="'SF Mono', ui-monospace, 'Cascadia Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10" font-weight="700">#4DDBFF</text>
+          </g>
+        
+          <g>
+            <rect x="490" y="18" width="220" height="80" rx="16" fill="#0C1422" stroke="#33F0A8" stroke-opacity="0.52" stroke-width="1.3"/>
+            <rect x="506" y="18" width="52" height="2.4" rx="1.2" fill="#33F0A8"/>
+            <circle cx="514" cy="44" r="6" fill="#33F0A8"/>
+            <circle cx="514" cy="44" r="11" fill="#33F0A8" fill-opacity="0.18"/>
+            <text x="534" y="48" fill="#FFFFFF" font-family="'SF Mono', ui-monospace, 'Cascadia Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="11.5" font-weight="800" letter-spacing="0.6">SIPPING</text>
+            <text x="534" y="68" fill="#9BB1CC" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="500">Capturing 5 frames</text>
+            <text x="534" y="86" fill="#33F0A8" font-family="'SF Mono', ui-monospace, 'Cascadia Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10" font-weight="700">#33F0A8</text>
+          </g>
+        
+          <g>
+            <rect x="726" y="18" width="220" height="80" rx="16" fill="#0C1422" stroke="#3DFAAD" stroke-opacity="0.52" stroke-width="1.3"/>
+            <rect x="742" y="18" width="52" height="2.4" rx="1.2" fill="#3DFAAD"/>
+            <circle cx="750" cy="44" r="6" fill="#3DFAAD"/>
+            <circle cx="750" cy="44" r="11" fill="#3DFAAD" fill-opacity="0.18"/>
+            <text x="770" y="48" fill="#FFFFFF" font-family="'SF Mono', ui-monospace, 'Cascadia Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="11.5" font-weight="800" letter-spacing="0.6">VERIFIED</text>
+            <text x="770" y="68" fill="#9BB1CC" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="500">Unlock + Streak +1</text>
+            <text x="770" y="86" fill="#3DFAAD" font-family="'SF Mono', ui-monospace, 'Cascadia Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10" font-weight="700">#3DFAAD</text>
+          </g>
+        
+          <g>
+            <rect x="962" y="18" width="220" height="80" rx="16" fill="#0C1422" stroke="#FF5466" stroke-opacity="0.52" stroke-width="1.3"/>
+            <rect x="978" y="18" width="52" height="2.4" rx="1.2" fill="#FF5466"/>
+            <circle cx="986" cy="44" r="6" fill="#FF5466"/>
+            <circle cx="986" cy="44" r="11" fill="#FF5466" fill-opacity="0.18"/>
+            <text x="1006" y="48" fill="#FFFFFF" font-family="'SF Mono', ui-monospace, 'Cascadia Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="11.5" font-weight="800" letter-spacing="0.6">NOT VERIFIED</text>
+            <text x="1006" y="68" fill="#9BB1CC" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="500">Shake + Roast + Retry</text>
+            <text x="1006" y="86" fill="#FF5466" font-family="'SF Mono', ui-monospace, 'Cascadia Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10" font-weight="700">#FF5466</text>
+          </g>
+        
+</svg>

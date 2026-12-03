@@ -1,0 +1,358 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="700" viewBox="0 0 1200 700" role="img" aria-label="SipID frosted-glass Face ID-style lock overlay HUD">
+  <defs>
+    <linearGradient id="desktopBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#060911"/>
+      <stop offset="50%" stop-color="#0A101B"/>
+      <stop offset="100%" stop-color="#05080E"/>
+    </linearGradient>
+    <radialGradient id="ambientEmerald" cx="48%" cy="46%" r="54%">
+      <stop offset="0%" stop-color="#33F0A8" stop-opacity="0.20"/>
+      <stop offset="48%" stop-color="#38CCFF" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#05080E" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="vfBg" x1="0.2" y1="0" x2="0.8" y2="1">
+      <stop offset="0%" stop-color="#111C2C"/>
+      <stop offset="55%" stop-color="#0C1422"/>
+      <stop offset="100%" stop-color="#070C15"/>
+    </linearGradient>
+    <radialGradient id="vfVignette" cx="50%" cy="48%" r="64%">
+      <stop offset="55%" stop-color="#000000" stop-opacity="0"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0.52"/>
+    </radialGradient>
+    <linearGradient id="vfStroke" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.45"/>
+      <stop offset="48%" stop-color="#33F0A8" stop-opacity="0.82"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.12"/>
+    </linearGradient>
+    <linearGradient id="islandStroke" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.32"/>
+      <stop offset="50%" stop-color="#33F0A8" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.10"/>
+    </linearGradient>
+    <linearGradient id="glassBody" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#9EF3FF" stop-opacity="0.40"/>
+      <stop offset="50%" stop-color="#4DDBFF" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#33F0A8" stop-opacity="0.24"/>
+    </linearGradient>
+    <linearGradient id="waterFill" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#6CEEFF" stop-opacity="0.72"/>
+      <stop offset="100%" stop-color="#2AE39D" stop-opacity="0.42"/>
+    </linearGradient>
+    <linearGradient id="scanBar" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#33F0A8" stop-opacity="0"/>
+      <stop offset="50%" stop-color="#33F0A8" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#33F0A8" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="silHead" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#2D4260"/>
+      <stop offset="100%" stop-color="#172336"/>
+    </linearGradient>
+    <radialGradient id="studioSpot" cx="42%" cy="46%" r="52%">
+      <stop offset="0%" stop-color="#223754" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#070C15" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="blurSoft" x="-10%" y="-10%" width="120%" height="120%">
+      <feGaussianBlur stdDeviation="2.5"/>
+    </filter>
+    <filter id="glowEmerald" x="-35%" y="-35%" width="170%" height="170%">
+      <feGaussianBlur stdDeviation="4.5" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <filter id="glowCyan" x="-35%" y="-35%" width="170%" height="170%">
+      <feGaussianBlur stdDeviation="4.5" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <filter id="shadowDeep" x="-10%" y="-10%" width="120%" height="130%">
+      <feDropShadow dx="0" dy="16" stdDeviation="18" flood-color="#000000" flood-opacity="0.55"/>
+    </filter>
+    <clipPath id="vfClip">
+      <rect x="170" y="146" width="860" height="412" rx="28"/>
+    </clipPath>
+    <clipPath id="outerClip">
+      <rect x="8" y="8" width="1184" height="684" rx="24"/>
+    </clipPath>
+    <style>
+      @keyframes hudScan {
+        0% { transform: translateY(0px); opacity: 0.15; }
+        50% { transform: translateY(336px); opacity: 0.7; }
+        100% { transform: translateY(0px); opacity: 0.15; }
+      }
+      @keyframes tetherFlow {
+        to { stroke-dashoffset: -36; }
+      }
+      .hud-scan { animation: hudScan 5.5s ease-in-out infinite; }
+      .tether { animation: tetherFlow 1.4s linear infinite; }
+      @media (prefers-reduced-motion: reduce) {
+        .hud-scan, .tether { animation: none; }
+      }
+    </style>
+  </defs>
+
+  <rect x="8" y="8" width="1184" height="684" rx="24" fill="url(#desktopBg)"/>
+  <g clip-path="url(#outerClip)">
+    <g filter="url(#blurSoft)">
+      <text x="42" y="64" fill="#7AE8FF" opacity="0.22" font-family="'SF Mono', ui-monospace, 'Cascadia Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="13">$ claude "ship auth middleware + fix flaky integration tests"</text>
+<text x="42" y="92" fill="#A9BCD6" opacity="0.16" font-family="'SF Mono', ui-monospace, 'Cascadia Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="13">  ● Read(src/auth/session.ts)  ·  Edit(src/auth/verify.ts)  +48 -12</text>
+<text x="42" y="120" fill="#33F0A8" opacity="0.16" font-family="'SF Mono', ui-monospace, 'Cascadia Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="13">  ● Running test suite... 42/42 passing (1.84s)</text>
+<text x="42" y="636" fill="#FFBD4D" opacity="0.18" font-family="'SF Mono', ui-monospace, 'Cascadia Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="13">  ❯ awaiting hydration verification before resuming session...</text>
+<text x="780" y="64" fill="#A9BCD6" opacity="0.15" font-family="'SF Mono', ui-monospace, 'Cascadia Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="13">git status --short  |  main ✓</text>
+<text x="820" y="92" fill="#7AE8FF" opacity="0.14" font-family="'SF Mono', ui-monospace, 'Cascadia Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="13">M  Sources/SipID/Vision/SipDetector.swift</text>
+<text x="820" y="636" fill="#A9BCD6" opacity="0.16" font-family="'SF Mono', ui-monospace, 'Cascadia Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="13">CPU 4%  ·  ANE ACTIVE  ·  MEM 94 MB</text>
+    </g>
+    <rect x="8" y="8" width="1184" height="684" fill="url(#ambientEmerald)"/>
+  </g>
+  <rect x="8" y="8" width="1184" height="684" rx="24" fill="none" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1.2"/>
+
+  <!-- 1. Top Dynamic-Island Pill -->
+  <g filter="url(#shadowDeep)">
+    <rect x="170" y="28" width="860" height="60" rx="30" fill="#101B2B" fill-opacity="0.88" stroke="url(#islandStroke)" stroke-width="1.2"/>
+    <circle cx="206" cy="58" r="19" fill="#33F0A8" fill-opacity="0.16" stroke="#33F0A8" stroke-opacity="0.65" stroke-width="1.2"/>
+    <path d="M 206 47 C 206 47 214 57 214 62.5 C 214 66.9 210.4 70.5 206 70.5 C 201.6 70.5 198 66.9 198 62.5 C 198 57 206 47 206 47 Z" fill="#33F0A8"/>
+
+    <text x="238" y="54" fill="#FFFFFF" font-family="'SF Mono', ui-monospace, 'Cascadia Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="13.5" font-weight="800" letter-spacing="1.6">SIP IN PROGRESS</text>
+    <text x="238" y="72" fill="#B5C6DC" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13" font-weight="500">Keep drinking — capturing 5 proof frames through occlusion</text>
+
+    <rect x="848" y="42" width="66" height="32" rx="16" fill="#FFFFFF" fill-opacity="0.08"/>
+    <path d="M 869 51 C 869 51 874 55.5 874 60 C 874 63.2 871.5 65.5 868.5 65.5 C 865.5 65.5 863 63.2 863 60 C 863 58 864.5 56 865.8 54.8 C 865.8 56.5 867 57.5 868 57.5 C 868 55 868.4 53 869 51 Z" fill="#FF9838"/>
+    <text x="884" y="63" fill="#FFFFFF" font-family="'SF Mono', ui-monospace, 'Cascadia Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="13" font-weight="700">7</text>
+
+    <rect x="924" y="42" width="88" height="32" rx="16" fill="#FFFFFF" fill-opacity="0.08"/>
+    <circle cx="944" cy="58" r="8.5" fill="none" stroke="#FFFFFF" stroke-opacity="0.18" stroke-width="2.2"/>
+    <path d="M 944 49.5 A 8.5 8.5 0 1 1 936 61" fill="none" stroke="#33F0A8" stroke-width="2.2" stroke-linecap="round"/>
+    <text x="960" y="62.5" fill="#FFFFFF" font-family="'SF Mono', ui-monospace, 'Cascadia Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="12.5" font-weight="700">12s</text>
+  </g>
+
+  <!-- 2. Pipeline Stepper -->
+  <g transform="translate(321, 104)">
+    <rect x="0" y="0" width="110" height="28" rx="14" fill="#FFFFFF" fill-opacity="0.08" stroke="#33F0A8" stroke-opacity="0.45" stroke-width="1"/>
+    <circle cx="16" cy="14" r="3.8" fill="#33F0A8"/>
+    <text x="27" y="18" fill="#FFFFFF" font-family="'SF Mono', ui-monospace, 'Cascadia Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10.8" font-weight="700">1 · FACE</text>
+    <rect x="116" y="13.3" width="22" height="1.5" rx="0.7" fill="#33F0A8" fill-opacity="0.55"/>
+
+    <rect x="144" y="0" width="124" height="28" rx="14" fill="#FFFFFF" fill-opacity="0.08" stroke="#33F0A8" stroke-opacity="0.45" stroke-width="1"/>
+    <circle cx="160" cy="14" r="3.8" fill="#33F0A8"/>
+    <text x="171" y="18" fill="#FFFFFF" font-family="'SF Mono', ui-monospace, 'Cascadia Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10.8" font-weight="700">2 · VESSEL</text>
+    <rect x="274" y="13.3" width="22" height="1.5" rx="0.7" fill="#33F0A8" fill-opacity="0.55"/>
+
+    <rect x="302" y="0" width="104" height="28" rx="14" fill="#33F0A8" fill-opacity="0.16" stroke="#33F0A8" stroke-opacity="0.82" stroke-width="1.2"/>
+    <circle cx="318" cy="14" r="6.5" fill="none" stroke="#33F0A8" stroke-opacity="0.55" stroke-width="1"/>
+    <circle cx="318" cy="14" r="3.5" fill="#33F0A8"/>
+    <text x="331" y="18" fill="#3DFAAD" font-family="'SF Mono', ui-monospace, 'Cascadia Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10.8" font-weight="800">3 · SIP</text>
+    <rect x="412" y="13.3" width="22" height="1.5" rx="0.7" fill="#FFFFFF" fill-opacity="0.16"/>
+
+    <rect x="440" y="0" width="118" height="28" rx="14" fill="#FFFFFF" fill-opacity="0.035" stroke="#FFFFFF" stroke-opacity="0.10" stroke-width="1"/>
+    <circle cx="456" cy="14" r="3.5" fill="#FFFFFF" fill-opacity="0.22"/>
+    <text x="467" y="18" fill="#FFFFFF" fill-opacity="0.42" font-family="'SF Mono', ui-monospace, 'Cascadia Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10.8" font-weight="700">4 · VERIFY</text>
+  </g>
+
+  <!-- 3. Main 16:9 Viewfinder -->
+  <g filter="url(#shadowDeep)">
+    <rect x="170" y="146" width="860" height="412" rx="28" fill="url(#vfBg)"/>
+    <g clip-path="url(#vfClip)">
+      <rect x="170" y="146" width="860" height="412" fill="url(#studioSpot)"/>
+
+      <!-- Stylized Silhouette: Shoulders + Neck + Head -->
+      <path d="M 334 560 C 342 472 392 434 477 434 C 562 434 612 472 620 560 Z" fill="#141F31"/>
+      <rect x="450" y="388" width="54" height="58" rx="22" fill="#1B2940"/>
+      <ellipse cx="477" cy="296" rx="68" ry="86" fill="url(#silHead)"/>
+      <path d="M 410 282 C 410 228 440 205 477 205 C 516 205 545 230 545 282 C 534 246 510 232 477 232 C 444 232 420 246 410 282 Z" fill="#0F1827"/>
+      <path d="M 416 265 C 420 226 447 210 477 210" fill="none" stroke="#6CEEFF" stroke-opacity="0.24" stroke-width="2" stroke-linecap="round"/>
+
+      <!-- Raised Forearm / Hand holding glass -->
+      <path d="M 578 560 C 590 492 600 446 586 398 L 554 406 C 561 452 550 498 536 560 Z" fill="#1E2F48"/>
+      <rect x="548" y="352" width="44" height="58" rx="18" transform="rotate(-14 570 381)" fill="#273B59"/>
+
+      <!-- Translucent Tilted Water Glass -->
+      <g transform="translate(564, 360) rotate(-26)">
+        <path d="M -26 -50 L 26 -50 L 20 48 C 20 52 16 55 12 55 L -12 55 C -16 55 -20 52 -20 48 Z"
+              fill="url(#glassBody)" stroke="#8DF1FF" stroke-opacity="0.72" stroke-width="1.8"/>
+        <path d="M -22 -6 L 22 -6 L 18 46 C 18 49 15 51 11 51 L -11 51 C -15 51 -18 49 -18 46 Z"
+              fill="url(#waterFill)"/>
+        <ellipse cx="0" cy="-6" rx="22" ry="4.5" fill="#B2F7FF" fill-opacity="0.72"/>
+        <ellipse cx="0" cy="-50" rx="26" ry="5.5" fill="#D5FBFF" fill-opacity="0.22" stroke="#C0F8FF" stroke-opacity="0.82" stroke-width="1.4"/>
+        <line x1="-15" y1="-36" x2="-12" y2="38" stroke="#FFFFFF" stroke-opacity="0.45" stroke-width="3" stroke-linecap="round"/>
+      </g>
+
+      <!-- Vision eye & lip landmarks -->
+      <circle cx="451" cy="285" r="2.2" fill="#FFFFFF" opacity="0.45"/>
+      <circle cx="503" cy="285" r="2.2" fill="#FFFFFF" opacity="0.45"/>
+      <ellipse cx="477" cy="344" rx="18" ry="6.5" fill="none" stroke="#33F0A8" stroke-opacity="0.65" stroke-width="1.3"/>
+
+      <!-- Biometric Vignette & Corner Ticks -->
+      <rect x="170" y="146" width="860" height="412" fill="url(#vfVignette)"/>
+      <path d="M 192 180 L 192 168 L 204 168" fill="none" stroke="#FFFFFF" stroke-opacity="0.28" stroke-width="1.5" stroke-linecap="round"/><path d="M 1008 180 L 1008 168 L 996 168" fill="none" stroke="#FFFFFF" stroke-opacity="0.28" stroke-width="1.5" stroke-linecap="round"/><path d="M 192 524 L 192 536 L 204 536" fill="none" stroke="#FFFFFF" stroke-opacity="0.28" stroke-width="1.5" stroke-linecap="round"/><path d="M 1008 524 L 1008 536 L 996 536" fill="none" stroke="#FFFFFF" stroke-opacity="0.28" stroke-width="1.5" stroke-linecap="round"/>
+
+      <!-- Sweeping Biometric Scan Line -->
+      <g class="hud-scan">
+        <rect x="170" y="170" width="860" height="32" fill="url(#scanBar)"/>
+        <line x1="170" y1="186" x2="1030" y2="186" stroke="#33F0A8" stroke-opacity="0.7" stroke-width="1.1"/>
+      </g>
+
+      <!-- Face Corner Brackets + Tag -->
+      <path d="M 394.0 226.0 L 394.0 210.0 Q 394.0 200.0 404.0 200.0 L 420.0 200.0 M 534.0 200.0 L 550.0 200.0 Q 560.0 200.0 560.0 210.0 L 560.0 226.0 M 394.0 380.0 L 394.0 396.0 Q 394.0 406.0 404.0 406.0 L 420.0 406.0 M 534.0 406.0 L 550.0 406.0 Q 560.0 406.0 560.0 396.0 L 560.0 380.0" fill="none" stroke="#9CFAD4" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" filter="url(#glowEmerald)"/>
+      <g transform="translate(394, 170)">
+        <rect x="0" y="0" width="144" height="22" rx="7" fill="#07121E" fill-opacity="0.84" stroke="#33F0A8" stroke-opacity="0.62" stroke-width="1"/>
+        <circle cx="11" cy="11" r="3" fill="#33F0A8"/>
+        <text x="20" y="14.5" fill="#E8FFF5" font-family="'SF Mono', ui-monospace, 'Cascadia Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10" font-weight="700" letter-spacing="0.8">SUBJECT · SIPPING</text>
+      </g>
+
+      <!-- Vessel Corner Brackets + Tag -->
+      <rect x="524" y="298" width="88" height="126" rx="12" fill="#4DDBFF" fill-opacity="0.08"/>
+      <path d="M 524.0 318.0 L 524.0 307.0 Q 524.0 298.0 533.0 298.0 L 544.0 298.0 M 592.0 298.0 L 603.0 298.0 Q 612.0 298.0 612.0 307.0 L 612.0 318.0 M 524.0 404.0 L 524.0 415.0 Q 524.0 424.0 533.0 424.0 L 544.0 424.0 M 592.0 424.0 L 603.0 424.0 Q 612.0 424.0 612.0 415.0 L 612.0 404.0" fill="none" stroke="#4DDBFF" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" filter="url(#glowCyan)"/>
+      <g transform="translate(524, 268)">
+        <rect x="0" y="0" width="102" height="22" rx="7" fill="#07121E" fill-opacity="0.84" stroke="#4DDBFF" stroke-opacity="0.72" stroke-width="1"/>
+        <circle cx="11" cy="11" r="3" fill="#4DDBFF"/>
+        <text x="20" y="14.5" fill="#DDF8FF" font-family="'SF Mono', ui-monospace, 'Cascadia Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10" font-weight="700" letter-spacing="0.8">GLASS · 94%</text>
+      </g>
+
+      <!-- Animated Dashed Tether (glass rim -> mouth) -->
+      <line class="tether" x1="540" y1="318" x2="491" y2="341" stroke="#33F0A8" stroke-width="2" stroke-dasharray="6 6" stroke-linecap="round" filter="url(#glowEmerald)"/>
+      <circle cx="540" cy="318" r="4" fill="#4DDBFF"/>
+
+      <!-- Face ID 24-Tick Radial Intake Ring around Mouth -->
+      <g>
+        <circle cx="477" cy="344" r="68" fill="none" stroke="#33F0A8" stroke-opacity="0.16" stroke-width="1"/>
+        <line x1="477.0" y1="293.5" x2="477.0" y2="282.5" stroke="#33F0A8" stroke-width="3.0" stroke-linecap="round" opacity="0.96" filter="url(#glowEmerald)"/><line x1="490.1" y1="295.2" x2="492.9" y2="284.6" stroke="#33F0A8" stroke-width="3.0" stroke-linecap="round" opacity="0.96"/><line x1="502.2" y1="300.3" x2="507.8" y2="290.7" stroke="#33F0A8" stroke-width="3.0" stroke-linecap="round" opacity="0.96"/><line x1="512.7" y1="308.3" x2="520.5" y2="300.5" stroke="#33F0A8" stroke-width="3.0" stroke-linecap="round" opacity="0.96" filter="url(#glowEmerald)"/><line x1="520.7" y1="318.8" x2="530.3" y2="313.2" stroke="#33F0A8" stroke-width="3.0" stroke-linecap="round" opacity="0.96"/><line x1="525.8" y1="330.9" x2="536.4" y2="328.1" stroke="#33F0A8" stroke-width="3.0" stroke-linecap="round" opacity="0.96"/><line x1="527.5" y1="344.0" x2="538.5" y2="344.0" stroke="#33F0A8" stroke-width="3.0" stroke-linecap="round" opacity="0.96" filter="url(#glowEmerald)"/><line x1="525.8" y1="357.1" x2="536.4" y2="359.9" stroke="#33F0A8" stroke-width="3.0" stroke-linecap="round" opacity="0.96"/><line x1="520.7" y1="369.2" x2="530.3" y2="374.8" stroke="#33F0A8" stroke-width="3.0" stroke-linecap="round" opacity="0.96"/><line x1="512.7" y1="379.7" x2="520.5" y2="387.5" stroke="#33F0A8" stroke-width="3.0" stroke-linecap="round" opacity="0.96" filter="url(#glowEmerald)"/><line x1="502.2" y1="387.7" x2="507.8" y2="397.3" stroke="#33F0A8" stroke-width="3.0" stroke-linecap="round" opacity="0.96"/><line x1="490.1" y1="392.8" x2="492.9" y2="403.4" stroke="#33F0A8" stroke-width="3.0" stroke-linecap="round" opacity="0.96"/><line x1="477.0" y1="394.5" x2="477.0" y2="405.5" stroke="#33F0A8" stroke-width="3.0" stroke-linecap="round" opacity="0.96" filter="url(#glowEmerald)"/><line x1="463.9" y1="392.8" x2="461.1" y2="403.4" stroke="#33F0A8" stroke-width="3.0" stroke-linecap="round" opacity="0.96"/><line x1="451.8" y1="387.7" x2="446.2" y2="397.3" stroke="#33F0A8" stroke-width="3.0" stroke-linecap="round" opacity="0.96"/><line x1="441.3" y1="379.7" x2="433.5" y2="387.5" stroke="#33F0A8" stroke-width="3.0" stroke-linecap="round" opacity="0.96" filter="url(#glowEmerald)"/><line x1="433.3" y1="369.2" x2="423.7" y2="374.8" stroke="#33F0A8" stroke-width="3.0" stroke-linecap="round" opacity="0.96"/><line x1="428.2" y1="357.1" x2="417.6" y2="359.9" stroke="#33F0A8" stroke-width="3.0" stroke-linecap="round" opacity="0.96"/><line x1="424.5" y1="344.0" x2="418.0" y2="344.0" stroke="#FFFFFF" stroke-width="1.8" stroke-linecap="round" opacity="0.22"/><line x1="426.3" y1="330.4" x2="420.0" y2="328.7" stroke="#FFFFFF" stroke-width="1.8" stroke-linecap="round" opacity="0.22"/><line x1="431.5" y1="317.8" x2="425.9" y2="314.5" stroke="#FFFFFF" stroke-width="1.8" stroke-linecap="round" opacity="0.22"/><line x1="439.9" y1="306.9" x2="435.3" y2="302.3" stroke="#FFFFFF" stroke-width="1.8" stroke-linecap="round" opacity="0.22"/><line x1="450.8" y1="298.5" x2="447.5" y2="292.9" stroke="#FFFFFF" stroke-width="1.8" stroke-linecap="round" opacity="0.22"/><line x1="463.4" y1="293.3" x2="461.7" y2="287.0" stroke="#FFFFFF" stroke-width="1.8" stroke-linecap="round" opacity="0.22"/>
+        <rect x="435" y="414" width="84" height="22" rx="11" fill="#061614" fill-opacity="0.92" stroke="#33F0A8" stroke-opacity="0.78" stroke-width="1.1"/>
+        <text x="477" y="428.5" text-anchor="middle" fill="#3DFAAD" font-family="'SF Mono', ui-monospace, 'Cascadia Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10.8" font-weight="800">SIP 1.4s</text>
+      </g>
+
+      <!-- Floating Real-Roast Verdict Cards (right column inside viewfinder) -->
+      <g transform="translate(718, 188)">
+        <!-- Verified Card -->
+        <rect x="0" y="0" width="286" height="114" rx="18" fill="#07131E" fill-opacity="0.88" stroke="#3DFAAD" stroke-opacity="0.60" stroke-width="1.2"/>
+        <text x="16" y="22" fill="#7AE8FF" font-family="'SF Mono', ui-monospace, 'Cascadia Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="9" font-weight="700" letter-spacing="1.2">AI JUDGE · VERIFIED SAMPLE</text>
+        <circle cx="28" cy="49" r="12" fill="#3DFAAD" fill-opacity="0.18" stroke="#3DFAAD" stroke-width="1.4"/>
+        <path d="M 23 49 L 26.8 52.8 L 34 45" fill="none" stroke="#3DFAAD" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+        <text x="48" y="47" fill="#FFFFFF" font-family="'SF Mono', ui-monospace, 'Cascadia Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="11.5" font-weight="800" letter-spacing="0.6">HYDRATION VERIFIED</text>
+        <text x="48" y="61" fill="#3DFAAD" font-family="'SF Mono', ui-monospace, 'Cascadia Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="9.5" font-weight="600">CONFIDENCE 98% · 2.5s</text>
+        <text x="16" y="83" fill="#D5E4F5" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11.5" font-style="italic">"Proper hydration form worthy of</text>
+        <text x="16" y="99" fill="#D5E4F5" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11.5" font-style="italic">an exhibition."</text>
+
+        <!-- Rejected Card -->
+        <rect x="0" y="128" width="286" height="108" rx="18" fill="#170A10" fill-opacity="0.86" stroke="#FF5466" stroke-opacity="0.52" stroke-width="1.2"/>
+        <text x="16" y="150" fill="#FF9AA5" font-family="'SF Mono', ui-monospace, 'Cascadia Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="9" font-weight="700" letter-spacing="1.2">FAKE SIP · CAUGHT</text>
+        <circle cx="28" cy="175" r="12" fill="#FF5466" fill-opacity="0.18" stroke="#FF5466" stroke-width="1.4"/>
+        <path d="M 23.5 170.5 L 32.5 179.5 M 32.5 170.5 L 23.5 179.5" fill="none" stroke="#FF5466" stroke-width="2.2" stroke-linecap="round"/>
+        <text x="48" y="173" fill="#FFFFFF" font-family="'SF Mono', ui-monospace, 'Cascadia Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="11.5" font-weight="800" letter-spacing="0.6">NOT VERIFIED</text>
+        <text x="48" y="187" fill="#FF7C8A" font-family="'SF Mono', ui-monospace, 'Cascadia Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="9.5" font-weight="600">MIME / NO LIQUID · SHAKE</text>
+        <text x="16" y="208" fill="#F2CDD2" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11.3" font-style="italic">"Nice slideshow but nobody</text>
+        <text x="16" y="223" fill="#F2CDD2" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11.3" font-style="italic">actually took a sip here."</text>
+      </g>
+
+      <!-- Bottom Telemetry Overlay Bar -->
+      <g transform="translate(206, 518)">
+        <rect x="0" y="0" width="200" height="26" rx="13" fill="#000000" fill-opacity="0.62" stroke="#FFFFFF" stroke-opacity="0.16"/>
+        <circle cx="15" cy="13" r="3.6" fill="#33F0A8"/>
+        <text x="26" y="16.8" fill="#EEF6FF" font-family="'SF Mono', ui-monospace, 'Cascadia Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10.2" font-weight="700">YOLO26M · ANE</text>
+        <text x="120" y="16.8" fill="#8FA8C6" font-family="'SF Mono', ui-monospace, 'Cascadia Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10.2" font-weight="600">· 30 FPS</text>
+
+        <rect x="556" y="0" width="232" height="26" rx="13" fill="#000000" fill-opacity="0.62" stroke="#FFFFFF" stroke-opacity="0.16"/>
+        <text x="571" y="16.8" fill="#33F0A8" font-family="'SF Mono', ui-monospace, 'Cascadia Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="11" font-weight="700">✦</text>
+        <text x="586" y="16.8" fill="#EEF6FF" font-family="'SF Mono', ui-monospace, 'Cascadia Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10.2" font-weight="700">GEMINI · GEMINI-3.5-FLASH</text>
+      </g>
+    </g>
+    <rect x="170" y="146" width="860" height="412" rx="28" fill="none" stroke="url(#vfStroke)" stroke-width="1.6"/>
+  </g>
+
+  <!-- 4. 5-Slot Proof Strip -->
+  <g>
+    
+          <g>
+            <rect x="170" y="574" width="160" height="72" rx="15" fill="#FFFFFF" fill-opacity="0.09" stroke="#33F0A8" stroke-opacity="0.58" stroke-width="1.2"/>
+            
+          <g transform="translate(180, 584)">
+            <rect x="0" y="0" width="48" height="52" rx="10" fill="#0B1320" stroke="#33F0A8" stroke-opacity="0.32" stroke-width="1"/>
+            <circle cx="19" cy="21" r="8" fill="#2A3D58"/>
+            <path d="M 8 47 C 9 36 14 33 19 33 C 24 33 29 36 30 47" fill="#22324A"/>
+            <g transform="translate(33, 36) rotate(-6)">
+              <rect x="-4.5" y="-9.5" width="9" height="14" rx="2.2" fill="#4DDBFF" fill-opacity="0.48" stroke="#7AE8FF" stroke-opacity="0.9" stroke-width="1"/>
+            </g>
+          </g>
+        
+            <circle cx="241" cy="601" r="3.4" fill="#33F0A8"/>
+            <text x="250" y="604.5" fill="#FFFFFF" font-family="'SF Mono', ui-monospace, 'Cascadia Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10.2" font-weight="700">APPROACH</text>
+            <text x="237" y="624" fill="#33F0A8" font-family="'SF Mono', ui-monospace, 'Cascadia Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="9.5" font-weight="600">FRAME 1 · OK</text>
+          </g>
+        
+          <g>
+            <rect x="345" y="574" width="160" height="72" rx="15" fill="#FFFFFF" fill-opacity="0.09" stroke="#33F0A8" stroke-opacity="0.58" stroke-width="1.2"/>
+            
+          <g transform="translate(355, 584)">
+            <rect x="0" y="0" width="48" height="52" rx="10" fill="#0B1320" stroke="#33F0A8" stroke-opacity="0.32" stroke-width="1"/>
+            <circle cx="19" cy="21" r="8" fill="#2A3D58"/>
+            <path d="M 8 47 C 9 36 14 33 19 33 C 24 33 29 36 30 47" fill="#22324A"/>
+            <g transform="translate(33, 26) rotate(-24)">
+              <rect x="-4.5" y="-9.5" width="9" height="14" rx="2.2" fill="#4DDBFF" fill-opacity="0.48" stroke="#7AE8FF" stroke-opacity="0.9" stroke-width="1"/>
+            </g>
+          </g>
+        
+            <circle cx="416" cy="601" r="3.4" fill="#33F0A8"/>
+            <text x="425" y="604.5" fill="#FFFFFF" font-family="'SF Mono', ui-monospace, 'Cascadia Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10.2" font-weight="700">SIP · 1</text>
+            <text x="412" y="624" fill="#33F0A8" font-family="'SF Mono', ui-monospace, 'Cascadia Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="9.5" font-weight="600">0.4s · OK</text>
+          </g>
+        
+          <g>
+            <rect x="520" y="574" width="160" height="72" rx="15" fill="#FFFFFF" fill-opacity="0.09" stroke="#33F0A8" stroke-opacity="0.58" stroke-width="1.2"/>
+            
+          <g transform="translate(530, 584)">
+            <rect x="0" y="0" width="48" height="52" rx="10" fill="#0B1320" stroke="#33F0A8" stroke-opacity="0.32" stroke-width="1"/>
+            <circle cx="19" cy="21" r="8" fill="#2A3D58"/>
+            <path d="M 8 47 C 9 36 14 33 19 33 C 24 33 29 36 30 47" fill="#22324A"/>
+            <g transform="translate(33, 23) rotate(-34)">
+              <rect x="-4.5" y="-9.5" width="9" height="14" rx="2.2" fill="#4DDBFF" fill-opacity="0.48" stroke="#7AE8FF" stroke-opacity="0.9" stroke-width="1"/>
+            </g>
+          </g>
+        
+            <circle cx="591" cy="601" r="3.4" fill="#33F0A8"/>
+            <text x="600" y="604.5" fill="#FFFFFF" font-family="'SF Mono', ui-monospace, 'Cascadia Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10.2" font-weight="700">SIP · 2</text>
+            <text x="587" y="624" fill="#33F0A8" font-family="'SF Mono', ui-monospace, 'Cascadia Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="9.5" font-weight="600">1.0s · OK</text>
+          </g>
+        
+          <g>
+            <rect x="695" y="574" width="160" height="72" rx="15" fill="#FFFFFF" fill-opacity="0.09" stroke="#4DDBFF" stroke-opacity="0.88" stroke-width="1.2"/>
+            
+          <g transform="translate(705, 584)">
+            <rect x="0" y="0" width="48" height="52" rx="10" fill="#0B1320" stroke="#4DDBFF" stroke-opacity="0.32" stroke-width="1"/>
+            <circle cx="19" cy="21" r="8" fill="#2A3D58"/>
+            <path d="M 8 47 C 9 36 14 33 19 33 C 24 33 29 36 30 47" fill="#22324A"/>
+            <g transform="translate(33, 25) rotate(-28)">
+              <rect x="-4.5" y="-9.5" width="9" height="14" rx="2.2" fill="#4DDBFF" fill-opacity="0.48" stroke="#7AE8FF" stroke-opacity="0.9" stroke-width="1"/>
+            </g>
+          </g>
+        
+            <circle cx="766" cy="601" r="3.4" fill="#4DDBFF"/>
+            <text x="775" y="604.5" fill="#FFFFFF" font-family="'SF Mono', ui-monospace, 'Cascadia Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10.2" font-weight="700">SIP · 3</text>
+            <text x="762" y="624" fill="#4DDBFF" font-family="'SF Mono', ui-monospace, 'Cascadia Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="9.5" font-weight="600">1.4s · LIVE</text>
+          </g>
+        
+          <g>
+            <rect x="870" y="574" width="160" height="72" rx="15" fill="#FFFFFF" fill-opacity="0.03" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1.2" stroke-dasharray="5 4"/>
+            
+          <g transform="translate(880, 584)">
+            <rect x="0" y="0" width="48" height="52" rx="10" fill="#0B1320" stroke="#7E93AE" stroke-opacity="0.32" stroke-width="1"/>
+            <circle cx="19" cy="21" r="8" fill="#2A3D58"/>
+            <path d="M 8 47 C 9 36 14 33 19 33 C 24 33 29 36 30 47" fill="#22324A"/>
+            <g transform="translate(33, 38) rotate(-4)">
+              <rect x="-4.5" y="-9.5" width="9" height="14" rx="2.2" fill="#4DDBFF" fill-opacity="0.16" stroke="#7AE8FF" stroke-opacity="0.3" stroke-width="1"/>
+            </g>
+          </g>
+        
+            <circle cx="941" cy="601" r="3.4" fill="none" stroke="#7E93AE" stroke-width="1.3"/>
+            <text x="950" y="604.5" fill="#8CA0B9" font-family="'SF Mono', ui-monospace, 'Cascadia Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10.2" font-weight="700">LOWER</text>
+            <text x="937" y="624" fill="#7E93AE" font-family="'SF Mono', ui-monospace, 'Cascadia Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="9.5" font-weight="600">WAITING</text>
+          </g>
+        
+  </g>
+
+  <!-- 5. Bottom Control Hint Bar -->
+  <g transform="translate(170, 662)">
+    <rect x="0" y="0" width="174" height="22" rx="11" fill="#FFFFFF" fill-opacity="0.05" stroke="#FFFFFF" stroke-opacity="0.12"/>
+    <text x="87" y="14.5" text-anchor="middle" fill="#9BB1CC" font-family="'SF Mono', ui-monospace, 'Cascadia Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="9.8" font-weight="600">SPACE · MANUAL CAPTURE</text>
+
+    <text x="430" y="14.5" text-anchor="middle" fill="#7D93AE" font-family="'SF Mono', ui-monospace, 'Cascadia Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="9.8" font-weight="600">⌘TAB / ⌘Q BLOCKED  ·  HOLD TO SKIP (RESETS STREAK)</text>
+
+    <rect x="692" y="0" width="168" height="22" rx="11" fill="#FFFFFF" fill-opacity="0.05" stroke="#FFFFFF" stroke-opacity="0.12"/>
+    <text x="776" y="14.5" text-anchor="middle" fill="#9BB1CC" font-family="'SF Mono', ui-monospace, 'Cascadia Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="9.8" font-weight="600">⌥⌘⎋ · ESCAPE HATCH</text>
+  </g>
+</svg>
