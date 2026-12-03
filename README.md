@@ -7,6 +7,7 @@
   <img src="https://img.shields.io/badge/Swift-5.10%20%C2%B7%200%20Deps-0B1626?style=for-the-badge&logo=swift&logoColor=33F0A8" alt="Swift 5.10 Zero Dependencies" />
   <img src="https://img.shields.io/badge/CoreML-YOLO26m%20%C2%B7%20ANE-0B1626?style=for-the-badge" alt="CoreML YOLO26m on Apple Neural Engine" />
   <img src="https://img.shields.io/badge/Judge-Gemini%20Flash%20%7C%20Ollama-0B1626?style=for-the-badge" alt="Gemini Flash or Local Ollama" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-PolyForm%20Noncommercial%201.0-0B1626?style=for-the-badge" alt="PolyForm Noncommercial License 1.0.0" /></a>
 </p>
 
 <p align="center">
@@ -16,8 +17,8 @@
   <a href="#quick-start">Quick Start</a> &nbsp;·&nbsp;
   <a href="#judge-modes--benchmarks">Benchmarks</a> &nbsp;·&nbsp;
   <a href="#settings--controls">Settings</a> &nbsp;·&nbsp;
-  <a href="#architecture">Architecture</a> &nbsp;·&nbsp;
-  <a href="#self-tests">Self-Tests</a>
+  <a href="#contributing">Contributing</a> &nbsp;·&nbsp;
+  <a href="#security--privacy">Security</a>
 </p>
 
 <br />
@@ -115,7 +116,7 @@ Real one-liners produced by the judge in testing:
 ### Build & Run in One Command
 
 ```bash
-git clone git@github.com:usr9/sip-id.git
+git clone https://github.com/usr9/sip-id.git
 cd sip-id
 ./scripts/setup-and-run.sh
 ```
@@ -204,6 +205,10 @@ SipID is **20 native Swift files (~5,260 lines)** with **zero third-party Swift 
 sip-id/
 ├── Package.swift                             # Swift 5.10 executable target, zero SPM deps
 ├── Config/Info.plist                         # Bundle metadata (v0.2.0, macOS 14.0+, camera usage)
+├── LICENSE                                   # PolyForm Noncommercial License 1.0.0
+├── SECURITY.md                               # Vulnerability reporting & privacy model
+├── CONTRIBUTING.md                           # PR & issue contribution workflow
+├── .github/                                  # CODEOWNERS, CI workflow, Dependabot & PR/issue templates
 ├── assets/                                   # Repo SVG & visual showcase assets
 ├── scripts/
 │   ├── setup-and-run.sh                      # One-command model export, release build & launch
@@ -270,6 +275,31 @@ SELFTEST PASS
 ```
 
 </details>
+
+---
+
+## Contributing
+
+**`main` is protected — direct pushes are disabled.** Everyone is welcome to help make SipID better, and all changes go through GitHub's issue and pull-request workflow:
+
+- **Bugs & feature ideas:** Open an [Issue](https://github.com/usr9/sip-id/issues/new/choose) using the Bug Report or Feature Request template before starting large changes.
+- **Code, HUD, or docs changes:** Fork the repo, create a branch off `main`, verify `swift build -c release` and `--selftest-machine` pass, and open a [Pull Request](https://github.com/usr9/sip-id/pulls) against `main`.
+
+See [`CONTRIBUTING.md`](CONTRIBUTING.md) for the full checklist and code guidelines.
+
+---
+
+## Security & Privacy
+
+- **On-device live vision:** Your 30 fps webcam feed stays strictly on your Mac (`Apple Vision` + `CoreML YOLO26m`). Raw video is never recorded or uploaded.
+- **Minimal judge payload:** With Gemini Flash, only 5 resized proof JPEGs are sent once per sip over HTTPS with the API key in the `x-goog-api-key` header (never in the URL). Switch to **Ollama (Local)** or **On-Device Only** for 100% offline use.
+- **Reporting vulnerabilities:** Please **do not** open a public issue for security bugs. Report them privately via [GitHub Security Advisories](https://github.com/usr9/sip-id/security/advisories/new) — see [`SECURITY.md`](SECURITY.md) for full details.
+
+---
+
+## License
+
+Licensed under the **[PolyForm Noncommercial License 1.0.0](LICENSE)** — free to use, study, modify, and share for **personal, educational, and noncommercial purposes**. Commercial use is not permitted without explicit permission.
 
 ---
 

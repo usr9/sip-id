@@ -1,0 +1,76 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Build & Self-Tests
+    runs-on: macos-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Build release binary
+        run: swift build -c release
+
+      - name: Run headless sip state-machine self-tests
+        run: |
+          BIN="$(swift build -c release --show-bin-path)/SipID"
+          "$BIN" --selftest-machine
+
+      - name: Repository hygiene & SVG validation
+        run: |
+          python3 - << 'PY'
+          import re
+          import subprocess
+          import sys
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          tracked = subprocess.check_output(["git", "ls-files"], text=True).splitlines()
+
+          forbidden = [
+              p for p in tracked
+              if p.endswith((".pt", ".mlpackage", ".mlmodelc", ".DS_Store", ".pem", ".key", ".p12"))
+              or Path(p).name in (".env", ".env.local")
+          ]
+          if forbidden:
+              print("ERROR: forbidden tracked files:", forbidden)
+              sys.exit(1)
+
+          for svg in sorted(Path("assets").glob("*.svg")):
+              ET.fromstring(svg.read_text(encoding="utf-8"))
+              print(f"SVG OK: {svg}")
+
+          secret_re = re.compile(
+              r"(AIza[0-9A-Za-z_-]{20,}|ghp_[0-9A-Za-z]{20,}|github_pat_[0-9A-Za-z_]{20,}|BEGIN [A-Z ]*PRIVATE KEY)"
+          )
+          for p in tracked:
+              fp = Path(p)
+              if not fp.is_file() or fp.stat().st_size > 2_000_000:
+                  continue
+              try:
+                  text = fp.read_text(encoding="utf-8")
+              except UnicodeDecodeError:
+                  continue
+              if secret_re.search(text):
+                  print(f"ERROR: potential secret pattern found in {p}")
+                  sys.exit(1)
+
+          print("Hygiene check passed.")
+          PY

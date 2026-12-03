@@ -7,3 +7,10 @@ Resources/*.mlmodelc
 *.pt
 .DS_Store
 DerivedData/
+xcuserdata/
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.mobileprovision
