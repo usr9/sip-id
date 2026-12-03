@@ -10,6 +10,7 @@
 </p>
 
 <p align="center">
+  <a href="#why-this-exists">Why This Exists</a> &nbsp;·&nbsp;
   <a href="#the-hud">The HUD</a> &nbsp;·&nbsp;
   <a href="#how-it-works">How It Works</a> &nbsp;·&nbsp;
   <a href="#quick-start">Quick Start</a> &nbsp;·&nbsp;
@@ -21,9 +22,21 @@
 
 <br />
 
-> **Every 45 minutes, SipID freezes every display on your Mac behind a frosted-glass, Face ID–style biometric HUD** — blocking `⌘Tab`, `⌘Q`, Claude Code, browsers, and everything else until your webcam verifies you **actually took a sip of water**.
+> **A native macOS menu-bar app that freezes every display behind a frosted-glass, Face ID–style biometric HUD until your webcam verifies you actually took a sip of water.**
 >
 > No smart bottle. No Electron bloat. Pure native SwiftUI, Apple Vision, CoreML on the Neural Engine, and an AI judge that roasts fake sips.
+
+---
+
+## Why This Exists
+
+I have a very modern problem: **I'm hopelessly addicted to working on my computer with AI — and completely incapable of remembering to drink water while doing it.**
+
+Six hours disappear into *"just one more prompt"*, coding agents, and terminal tabs, while a full glass of water sits 30 cm from my keyboard, completely untouched, slowly becoming a permanent desk ornament.
+
+Hydration notifications don't work — you dismiss them on autopilot in 0.2 seconds. Smart bottles still let you ignore them. So I went with the only reasonable fix: **a full-screen biometric hostage situation.**
+
+Every 45 minutes, SipID hijacks every monitor on my Mac, blocks `⌘Tab` and `⌘Q`, turns on the webcam, runs an on-device Neural Engine detector plus a vision LLM judge, and refuses to give my prompts back until I drink real water on camera — roasting me if I try to fake it.
 
 ---
 
