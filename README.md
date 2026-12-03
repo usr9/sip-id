@@ -43,11 +43,10 @@ Every 45 minutes, SipID hijacks every monitor on my Mac, blocks `⌘Tab` and `�
 
 ## The HUD
 
-<!-- HERO_DEMO_ASSET: swap to assets/sipid-demo.gif once the looping Rive GIF lands -->
 <p align="center">
-  <img src="assets/hud-preview.svg" alt="SipID biometric lock overlay HUD in sipping state with YOLO26m brackets, 24-tick mouth intake ring, 5-frame proof strip, and AI judge verdicts" width="100%" />
+  <img src="assets/sipid-demo.gif" alt="SipID animated biometric lock overlay HUD showing glass lock-on, 24-tick mouth intake ring, 5-frame proof capture, and Gemini Flash verification" width="100%" />
   <br />
-  <sub>Biometric lock overlay HUD in live sipping state — Face ID–style 24-tick mouth ring, YOLO26m clear-glass tracking &amp; 5-frame proof strip.</sub>
+  <sub>9-second biometric HUD loop — frosted lock, YOLO26m clear-glass tracking, 24-tick mouth intake ring, 5-frame proof strip &amp; AI judge verdict.</sub>
 </p>
 
 <p align="center">
