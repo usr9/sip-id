@@ -1,36 +1,56 @@
 # SipID
 
-**Face ID unlocks your Mac with your face. SipID unlocks your Mac when you drink water.**
+**Face ID unlocks your Mac with your face. SipID unlocks it when you drink water.**
 
-A native macOS Apple Silicon menu-bar app that locks your screen(s) on a recurring timer behind an Apple VisionOS / Face ID–style frosted-glass HUD until you take a verified sip of water.
+A native macOS (Apple Silicon) menu-bar app. On a timer it locks every display behind a frosted-glass,
+Face ID–style HUD until the camera sees you take a real sip.
 
 ## How it works
 
-1. **Live 60–120 fps HUD (100% local on Apple Neural Engine):**
-   - **Apple Vision** (`VNDetectFaceLandmarksRequest`) tracks your face, eye markers, and exact lip contour with a pulsing mouth reticle.
-   - **CoreML YOLO11n** (`VNCoreMLRequest`) tracks water bottles, cups, mugs, and glasses with smoothed sci-fi corner brackets and a live proximity tether to your mouth.
-   - When the vessel reaches your mouth, a radial sip progress ring fills while **4 timestamped proof frames** snap into the bottom proof strip.
-2. **AI Drinking Judge (runs once per break on the 4 frames):**
-   - **Gemini Flash** (default) or **local Ollama** (e.g. `gemma4:12b`, `qwen3.5:latest`, `qwen3-vl:4b`) inspects the 4 frames to catch fake drinking and returns a verdict + short roast.
-   - Includes a **Vision Only** mode and manual `Space` capture fallback for unusual mugs.
-3. **Universal Lock across all AI tools:**
-   - Locks *everything* across all connected displays (Claude Code, OpenBot, T3 Chat, browsers, terminals) at `.screenSaver` level with a configurable **15-second lock timer** (unlocks immediately the second your sip is verified).
+1. **On-device tracking (Neural Engine, ~30 fps, nothing leaves the Mac)**
+   - Apple Vision tracks your face, lips and hands.
+   - A CoreML **YOLO26m** detector tracks the glass, cup, mug or bottle. Class scores are summed and averaged
+     over time, so a clear glass doesn't flicker between CUP, GLASS and nothing.
+   - One Euro filters keep the boxes steady when you're still and fast when you move.
+2. **Sip detection is an episode, not a timer**
+   - It starts when the vessel (or the hand holding it) reaches your mouth.
+   - It keeps counting while the glass is hidden against your face, then ends when you lower it.
+   - Touching your lips for under 0.8 s counts as "too quick". A bottle standing on the desk never triggers it.
+   - Proof frames cover the whole sip: approach → 3 sip frames → lowering.
+3. **AI judge (once per check)**
+   - **Gemini Flash** (default) or **local Ollama** reviews the frames with the on-device evidence and returns
+     a verdict, its observations and a one-line roast.
+   - It retries once on rate limits, timeouts and garbled replies.
+   - If the judge is down and the camera clearly saw a vessel at your mouth for over a second, SipID verifies
+     on-device instead of locking you out (toggle in Settings). Otherwise you can retry with the same frames.
+4. **A lock that actually locks**
+   - Covers every display, including ones plugged in mid-lock.
+   - Blocks ⌘Tab, ⌘Q, ⌘H and ⌘W, hides the Dock and menu bar, and grabs focus back if something steals it.
+   - Hands focus back to your previous app when you're done.
+   - After the minimum lock time you can hold to skip (this resets your streak).
+   - Force Quit (⌥⌘⎋) stays available as an escape hatch.
+   - The countdown pauses while the Mac sleeps or is locked, and checks are postponed during video calls.
 
-## Quick Start (macOS 14+ / Apple Silicon)
+## Quick start
 
 ```bash
 ./scripts/setup-and-run.sh
 ```
 
-What this does:
-1. Exports `yolo11n.pt` to CoreML (`Resources/yolo11n.mlpackage` with embedded NMS) using `uv` + Python 3.12 (one-time).
-2. Compiles `SipID` in release mode and packages `build/SipID.app` with camera permissions and ad-hoc code signing.
-3. Launches `SipID` in your menu bar (look for the water droplet icon).
+1. Exports `yolo26m` to CoreML (`Resources/yolo26m.mlpackage`, one time, via `uv` + Python 3.12).
+2. Builds `build/SipID.app` (release, ad-hoc signed).
+3. Launches it.
 
-## Configuring Gemini Flash or Ollama
+## Self-tests (headless, safe over SSH)
 
-Click the **SipID** droplet in your menu bar → **Settings…**
+```bash
+B=build/SipID.app/Contents/MacOS/SipID
+$B --selftest-machine              # sip state machine scenarios
+$B --selftest-detect <image-dir>   # CoreML + Vision detection on photos
+$B --selftest-judge  <image-dir>   # one real call to the configured judge
+```
 
-- **Gemini Flash:** Paste your Gemini API key (or launch with `GEMINI_API_KEY` set in your environment). Default model: `gemini-2.5-flash`.
-- **Ollama (100% local):** Switch Judge to **Ollama** (works with `gemma4:12b`, `qwen3.5:latest`, `qwen3-vl:4b`, `gemma3:4b`, `moondream`).
-- **Instant testing:** Click **Lock Screen & Verify Sip Now** in the menu bar popover.
+## Settings
+
+Click the droplet in the menu bar → **Settings…**: Gemini key/model or Ollama model (with **Test connection**),
+lock behavior, minimum sip length, detection sensitivity, on-device fallback, and video-call postponing.

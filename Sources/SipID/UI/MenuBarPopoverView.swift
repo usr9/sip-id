@@ -16,7 +16,7 @@ struct MenuBarPopoverView: View {
                     VStack(alignment: .leading, spacing: 1) {
                         Text("SipID")
                             .font(.system(size: 14, weight: .bold))
-                        Text(appState.isPaused ? "Timer Paused" : "Next check in \(appState.formattedCountdown)")
+                        Text(appState.isPaused || appState.isSystemSuspended ? "Timer paused" : (appState.deferredNotice ?? "Next check in \(appState.formattedCountdown)"))
                             .font(.system(size: 11, design: .monospaced))
                             .foregroundStyle(.secondary)
                     }
@@ -90,7 +90,7 @@ struct MenuBarPopoverView: View {
                 Picker("Judge", selection: $settings.judgeProvider) {
                     Text("Gemini").tag(JudgeProvider.gemini)
                     Text("Ollama").tag(JudgeProvider.ollama)
-                    Text("Vision").tag(JudgeProvider.localOnly)
+                    Text("On-device").tag(JudgeProvider.localOnly)
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()

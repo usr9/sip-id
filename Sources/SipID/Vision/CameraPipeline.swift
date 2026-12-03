@@ -6,354 +6,407 @@ import Foundation
 import Vision
 
 enum DetectorEngineStatus: Equatable {
-    case coreMLYOLO(modelName: String)
+    case loading
+    case coreML(modelName: String)
     case visionHandFallback
-    case cameraDenied
-    case cameraUnavailable
 
     var badgeText: String {
         switch self {
-        case .coreMLYOLO(let name): return "ANE · \(name.uppercased())"
+        case .loading: return "LOADING MODEL"
+        case .coreML(let name): return "NEURAL ENGINE · \(name.uppercased())"
         case .visionHandFallback: return "VISION · HAND FALLBACK"
-        case .cameraDenied: return "CAMERA DENIED"
-        case .cameraUnavailable: return "NO CAMERA"
         }
     }
 
-    var isYOLOActive: Bool {
-        if case .coreMLYOLO = self { return true }
+    var isModelActive: Bool {
+        if case .coreML = self { return true }
         return false
+    }
+}
+
+enum CameraStatus: Equatable {
+    case idle
+    case starting
+    case running
+    case denied
+    case unavailable
+
+    var isBlocked: Bool { self == .denied || self == .unavailable }
+}
+
+enum PipelineEvent {
+    case engine(DetectorEngineStatus)
+    case camera(CameraStatus)
+    case faceVisibility(Bool)
+    case fps(Int)
+    case machine(SipMachineEvent)
+    case frameCaptured(ProofFrame)
+    case episodeReady(frames: [ProofFrame], evidence: SipEvidence)
+}
+
+/// Lock-protected latest tracking state. The HUD reads it at display refresh rate without
+/// invalidating any SwiftUI view, so the heavy glass UI never re-renders 30× per second.
+final class TrackingStore: @unchecked Sendable {
+    private let lock = NSLock()
+    private var frame: VisionTrackingFrame?
+    private var sip = SipProgressSnapshot()
+
+    func publish(_ frame: VisionTrackingFrame?, sip: SipProgressSnapshot) {
+        lock.lock()
+        self.frame = frame
+        self.sip = sip
+        lock.unlock()
+    }
+
+    func read() -> (VisionTrackingFrame?, SipProgressSnapshot) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (frame, sip)
+    }
+
+    func clear() {
+        publish(nil, sip: SipProgressSnapshot())
     }
 }
 
 final class CameraPipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     let session = AVCaptureSession()
+    let store = TrackingStore()
+
+    /// Always invoked on the main queue.
+    var onEvent: ((PipelineEvent) -> Void)?
 
     private let visionQueue = DispatchQueue(label: "com.usr9.sipid.vision", qos: .userInteractive)
-    private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
+    private let sessionQueue = DispatchQueue(label: "com.usr9.sipid.session", qos: .userInitiated)
+    private let encodeQueue = DispatchQueue(label: "com.usr9.sipid.encode", qos: .userInitiated)
+    private let ciContext = CIContext(options: [.useSoftwareRenderer: false, .cacheIntermediates: false])
 
+    // Vision requests (reused every frame)
+    private let faceRequest = VNDetectFaceLandmarksRequest()
+    private let handRequest: VNDetectHumanHandPoseRequest = {
+        let r = VNDetectHumanHandPoseRequest()
+        r.maximumHandCount = 2
+        return r
+    }()
     private var yoloRequest: VNCoreMLRequest?
-    private var isProcessingFrame = false
-    private var isRunning = false
+    private var modelLoadAttempted = false
 
-    private var faceSmoother = BoxSmoother(alpha: 0.34, holdDuration: 0.60)
-    private var mouthSmoother = BoxSmoother(alpha: 0.38, holdDuration: 1.60)
-    private var vesselSmoother = BoxSmoother(alpha: 0.30, holdDuration: 1.05)
-    private var handSmoother = BoxSmoother(alpha: 0.36, holdDuration: 0.50)
+    // visionQueue state
+    private var acceptsFrames = false
+    private var faceFilter = RectFilter(minCutoff: 1.0, beta: 6.0, holdDuration: 0.5)
+    private var mouthFilter = PointFilter(minCutoff: 1.2, beta: 8.0)
+    private var handFilter = RectFilter(minCutoff: 1.2, beta: 8.0, holdDuration: 0.35)
+    private var lastMouth: (point: CGPoint, rect: CGRect, at: TimeInterval)?
+    private var lastFaceWidthPx: CGFloat = 0
+    private let vesselTracker = VesselTracker()
+    private let machine = SipEpisodeMachine()
+    private var ring: [(time: TimeInterval, image: CGImage)] = []
+    private var lastRingPush: TimeInterval = 0
+    private var episodeID = 0
+    private var sipStartTime: TimeInterval = 0
+    private var fpsCount = 0
+    private var fpsWindowStart: TimeInterval = 0
+    private var measuredFPS: Double = 30
+    private var lastReportedFPS = -1
+    private var lastFaceVisible = false
 
-    // Anti-flicker vessel confirmation + stable label hysteresis
-    private var consecutiveVesselHits: Int = 0
-    private var stableVesselLabel: String = "GLASS"
-    private var stableLabelConfidence: Float = 0
-    private var stableLabelUpdatedAt: TimeInterval = 0
-    private var smoothedConfidence: Float = 0
-    private var lastVesselWasFallback = false
-    private var lastVesselSeenAt: TimeInterval = 0
+    // encodeQueue state
+    private var encodeEpisodeID = 0
+    private var episodeFrames: [ProofFrame] = []
 
-    private var fpsFrameCount = 0
-    private var fpsWindowStart: TimeInterval = CACurrentMediaTime()
-    private var measuredFPS: Double = 30.0
-    private var confidenceThreshold: Float = 0.28
+    // sessionQueue state
+    private var isConfigured = false
+    private var runtimeObserver: NSObjectProtocol?
 
-    private let bufferLock = NSLock()
-    private var latestPixelBuffer: CVPixelBuffer?
-
-    private(set) var engineStatus: DetectorEngineStatus = .visionHandFallback
-
-    var onTrackingFrame: ((VisionTrackingFrame) -> Void)?
-    var onEngineStatusChanged: ((DetectorEngineStatus) -> Void)?
-
-    private static let vesselKeywords: Set<String> = [
-        "bottle", "cup", "wine glass", "bowl", "mug", "glass", "tumbler", "flask"
-    ]
+    private(set) var engineStatus: DetectorEngineStatus = .loading
 
     override init() {
         super.init()
         visionQueue.async { [weak self] in
-            self?.loadCoreMLYOLOIfAvailable()
+            self?.loadModelIfNeeded()
+        }
+        runtimeObserver = NotificationCenter.default.addObserver(
+            forName: AVCaptureSession.runtimeErrorNotification,
+            object: session,
+            queue: nil
+        ) { [weak self] _ in
+            // Camera hiccup (USB camera unplugged, another app grabbed it): try to recover once.
+            self?.sessionQueue.asyncAfter(deadline: .now() + 0.5) {
+                guard let self, self.isConfigured, !self.session.isRunning else { return }
+                self.session.startRunning()
+            }
         }
     }
 
-    func setConfidenceThreshold(_ threshold: Double) {
+    deinit {
+        if let runtimeObserver { NotificationCenter.default.removeObserver(runtimeObserver) }
+    }
+
+    // MARK: - Public controls
+
+    static var cameraAuthorization: AVAuthorizationStatus {
+        AVCaptureDevice.authorizationStatus(for: .video)
+    }
+
+    static func requestCameraAccess(_ completion: @escaping (Bool) -> Void) {
+        AVCaptureDevice.requestAccess(for: .video) { granted in
+            DispatchQueue.main.async { completion(granted) }
+        }
+    }
+
+    /// True when another app (FaceTime, Zoom, Meet…) is using the camera right now.
+    static func isCameraBusyElsewhere() -> Bool {
+        guard let device = preferredCamera() else { return false }
+        return device.isInUseByAnotherApplication
+    }
+
+    func setStartThreshold(_ threshold: Double) {
+        let value = Float(max(0.10, min(0.90, threshold)))
         visionQueue.async { [weak self] in
-            self?.confidenceThreshold = Float(max(0.10, min(0.95, threshold)))
+            self?.vesselTracker.startThreshold = value
+        }
+    }
+
+    func setSipTiming(minSip: Double) {
+        visionQueue.async { [weak self] in
+            guard let self else { return }
+            self.machine.config.minSip = max(0.4, min(3.0, minSip))
+            self.machine.config.targetSip = max(self.machine.config.minSip + 0.6, 1.6)
         }
     }
 
     func start() {
-        checkCameraPermission { [weak self] granted in
-            guard let self else { return }
-            guard granted else {
-                self.updateStatus(.cameraDenied)
-                return
-            }
-
-            self.visionQueue.async {
-                guard !self.isRunning else { return }
-                self.faceSmoother.reset()
-                self.mouthSmoother.reset()
-                self.vesselSmoother.reset()
-                self.handSmoother.reset()
-                self.consecutiveVesselHits = 0
-                self.lastVesselSeenAt = 0
-                self.smoothedConfidence = 0
-
-                if self.yoloRequest == nil {
-                    self.loadCoreMLYOLOIfAvailable()
+        switch Self.cameraAuthorization {
+        case .authorized:
+            startAuthorized()
+        case .notDetermined:
+            Self.requestCameraAccess { [weak self] granted in
+                if granted {
+                    self?.startAuthorized()
+                } else {
+                    self?.emit(.camera(.denied))
                 }
-
-                if self.session.inputs.isEmpty {
-                    guard self.configureSession() else {
-                        self.updateStatus(.cameraUnavailable)
-                        return
-                    }
-                }
-                self.session.startRunning()
-                self.isRunning = true
             }
+        default:
+            emit(.camera(.denied))
         }
     }
 
     func stop() {
         visionQueue.async { [weak self] in
-            guard let self, self.isRunning else { return }
-            self.session.stopRunning()
-            self.isRunning = false
-            self.bufferLock.lock()
-            self.latestPixelBuffer = nil
-            self.bufferLock.unlock()
+            guard let self else { return }
+            self.acceptsFrames = false
+            self.ring.removeAll()
+            self.store.clear()
+            self.bumpEpisode()
         }
-    }
-
-    func captureProofSnapshot(index: Int, offsetSeconds: Double) -> ProofFrame? {
-        bufferLock.lock()
-        let pixelBuffer = latestPixelBuffer
-        bufferLock.unlock()
-
-        guard let pixelBuffer else { return nil }
-
-        let rawImage = CIImage(cvPixelBuffer: pixelBuffer)
-        let mirrored = rawImage.oriented(.upMirrored)
-
-        let maxWidth: CGFloat = 768
-        let extent = mirrored.extent
-        let scale = extent.width > maxWidth ? (maxWidth / extent.width) : 1.0
-        let scaledImage = scale < 1.0
-            ? mirrored.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-            : mirrored
-
-        guard let cgImage = ciContext.createCGImage(scaledImage, from: scaledImage.extent) else {
-            return nil
-        }
-
-        let bitmap = NSBitmapImageRep(cgImage: cgImage)
-        guard let jpegData = bitmap.representation(
-            using: .jpeg,
-            properties: [.compressionFactor: 0.82]
-        ) else {
-            return nil
-        }
-
-        let nsImage = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
-        return ProofFrame(
-            index: index,
-            offsetSeconds: offsetSeconds,
-            thumbnail: nsImage,
-            jpegData: jpegData
-        )
-    }
-
-    // MARK: - Setup & Model Loading
-
-    private func checkCameraPermission(completion: @escaping (Bool) -> Void) {
-        switch AVCaptureDevice.authorizationStatus(for: .video) {
-        case .authorized:
-            completion(true)
-        case .notDetermined:
-            AVCaptureDevice.requestAccess(for: .video) { granted in
-                completion(granted)
+        sessionQueue.async { [weak self] in
+            guard let self else { return }
+            if self.session.isRunning {
+                self.session.stopRunning()
             }
-        default:
-            completion(false)
+            self.emit(.camera(.idle))
         }
+    }
+
+    /// Starts a fresh attempt (after a rejection or a too-short sip).
+    func resetEpisode() {
+        visionQueue.async { [weak self] in
+            guard let self else { return }
+            self.machine.reset()
+            self.bumpEpisode()
+        }
+    }
+
+    func requestManualSip() {
+        visionQueue.async { [weak self] in
+            self?.machine.requestManualSip()
+        }
+    }
+
+    private func startAuthorized() {
+        visionQueue.async { [weak self] in
+            guard let self else { return }
+            self.loadModelIfNeeded()
+            self.faceFilter.reset()
+            self.mouthFilter.reset()
+            self.handFilter.reset()
+            self.lastMouth = nil
+            self.vesselTracker.reset()
+            self.machine.reset()
+            self.ring.removeAll()
+            self.lastRingPush = 0
+            self.lastFaceVisible = false
+            self.lastReportedFPS = -1
+            self.fpsCount = 0
+            self.fpsWindowStart = CACurrentMediaTime()
+            self.store.clear()
+            self.bumpEpisode()
+            self.acceptsFrames = true
+        }
+        emit(.camera(.starting))
+        sessionQueue.async { [weak self] in
+            guard let self else { return }
+            if !self.isConfigured {
+                guard self.configureSession() else {
+                    self.emit(.camera(.unavailable))
+                    return
+                }
+                self.isConfigured = true
+            }
+            if !self.session.isRunning {
+                self.session.startRunning()
+            }
+            self.emit(self.session.isRunning ? .camera(.running) : .camera(.unavailable))
+        }
+    }
+
+    private func emit(_ event: PipelineEvent) {
+        DispatchQueue.main.async { [weak self] in
+            self?.onEvent?(event)
+        }
+    }
+
+    private func bumpEpisode() {
+        episodeID += 1
+        let id = episodeID
+        encodeQueue.async { [weak self] in
+            self?.encodeEpisodeID = id
+            self?.episodeFrames.removeAll()
+        }
+    }
+
+    // MARK: - Session & model
+
+    private static func preferredCamera() -> AVCaptureDevice? {
+        AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .unspecified)
+            ?? AVCaptureDevice.default(for: .video)
     }
 
     private func configureSession() -> Bool {
         session.beginConfiguration()
         defer { session.commitConfiguration() }
 
-        session.sessionPreset = .hd1280x720
-
-        guard let camera = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .unspecified)
-                ?? AVCaptureDevice.default(for: .video) else {
-            return false
+        if session.canSetSessionPreset(.hd1280x720) {
+            session.sessionPreset = .hd1280x720
+        } else {
+            session.sessionPreset = .high
         }
 
-        do {
-            let input = try AVCaptureDeviceInput(device: camera)
-            if session.canAddInput(input) {
-                session.addInput(input)
-            } else {
-                return false
-            }
-        } catch {
+        guard let camera = Self.preferredCamera(),
+              let input = try? AVCaptureDeviceInput(device: camera),
+              session.canAddInput(input) else {
             return false
         }
+        session.addInput(input)
 
         let output = AVCaptureVideoDataOutput()
-        output.videoSettings = [
-            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
-        ]
+        output.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
         output.alwaysDiscardsLateVideoFrames = true
         output.setSampleBufferDelegate(self, queue: visionQueue)
-
-        if session.canAddOutput(output) {
-            session.addOutput(output)
-        } else {
-            return false
-        }
-
+        guard session.canAddOutput(output) else { return false }
+        session.addOutput(output)
         return true
     }
 
-    private func loadCoreMLYOLOIfAvailable() {
+    /// Loads the best available detector. Prefers YOLO26m (best glass recall in our tests), then YOLO11.
+    private func loadModelIfNeeded() {
+        guard yoloRequest == nil, !modelLoadAttempted else { return }
+        modelLoadAttempted = true
+
         let fm = FileManager.default
-        let appSupportDir = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)
-            .first?
+        let cacheDir = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
             .appendingPathComponent("SipID", isDirectory: true)
+        if let cacheDir { try? fm.createDirectory(at: cacheDir, withIntermediateDirectories: true) }
 
-        if let appSupportDir {
-            try? fm.createDirectory(at: appSupportDir, withIntermediateDirectories: true)
-        }
-
-        for (url, name) in findYOLOModelCandidates(appSupportDir: appSupportDir) {
+        for (url, name) in modelCandidates() {
             do {
-                let compiledURL: URL
-                if url.pathExtension == "mlpackage" || url.pathExtension == "mlmodel" {
-                    let cached = appSupportDir?.appendingPathComponent("\(name).mlmodelc", isDirectory: true)
-                    if let cached, fm.fileExists(atPath: cached.path) {
-                        compiledURL = cached
-                    } else {
-                        let tempCompiled = try MLModel.compileModel(at: url)
-                        if let cached {
-                            try? fm.removeItem(at: cached)
-                            try? fm.copyItem(at: tempCompiled, to: cached)
-                            compiledURL = fm.fileExists(atPath: cached.path) ? cached : tempCompiled
-                        } else {
-                            compiledURL = tempCompiled
-                        }
-                    }
-                } else {
-                    compiledURL = url
-                }
-
+                let compiledURL = try compiledModelURL(for: url, name: name, cacheDir: cacheDir)
                 let config = MLModelConfiguration()
                 config.computeUnits = .all
                 let mlModel = try MLModel(contentsOf: compiledURL, configuration: config)
                 let vnModel = try VNCoreMLModel(for: mlModel)
 
+                // Let weak detections through the embedded NMS; the tracker decides what to trust.
+                let inputs = mlModel.modelDescription.inputDescriptionsByName
+                if inputs["confidenceThreshold"] != nil, inputs["iouThreshold"] != nil {
+                    vnModel.featureProvider = try? MLDictionaryFeatureProvider(dictionary: [
+                        "confidenceThreshold": MLFeatureValue(double: 0.06),
+                        "iouThreshold": MLFeatureValue(double: 0.45)
+                    ])
+                }
+
                 let request = VNCoreMLRequest(model: vnModel)
-                // CRITICAL: .scaleFit preserves 16:9 aspect ratio so glasses/cups are never squished
-                request.imageCropAndScaleOption = .scaleFit
-                self.yoloRequest = request
-                updateStatus(.coreMLYOLO(modelName: name))
+                request.imageCropAndScaleOption = .scaleFit // keep 16:9 geometry: glasses are never squished
+                yoloRequest = request
+                engineStatus = .coreML(modelName: name)
+                emit(.engine(engineStatus))
                 return
             } catch {
                 continue
             }
         }
-        updateStatus(.visionHandFallback)
+        engineStatus = .visionHandFallback
+        emit(.engine(engineStatus))
     }
 
-    private func findYOLOModelCandidates(appSupportDir: URL?) -> [(URL, String)] {
+    private func compiledModelURL(for url: URL, name: String, cacheDir: URL?) throws -> URL {
+        guard url.pathExtension == "mlpackage" || url.pathExtension == "mlmodel" else { return url }
         let fm = FileManager.default
-        var candidates: [(URL, String)] = []
-        // Prefer yolo11m (20M params, ~98 FPS on M5 Pro) > yolo11s > yolo11n
-        let names = ["yolo11m", "yolo11s", "yolo11n", "yolov8n"]
-        let exts = ["mlmodelc", "mlpackage"]
+        if let cacheDir {
+            let cached = cacheDir.appendingPathComponent("\(name).mlmodelc", isDirectory: true)
+            let sourceDate = (try? fm.attributesOfItem(atPath: url.path)[.modificationDate] as? Date) ?? .distantPast
+            let cachedDate = (try? fm.attributesOfItem(atPath: cached.path)[.modificationDate] as? Date) ?? .distantPast
+            if fm.fileExists(atPath: cached.path), cachedDate >= sourceDate {
+                return cached
+            }
+            let temp = try MLModel.compileModel(at: url)
+            try? fm.removeItem(at: cached)
+            try? fm.copyItem(at: temp, to: cached)
+            return fm.fileExists(atPath: cached.path) ? cached : temp
+        }
+        return try MLModel.compileModel(at: url)
+    }
 
-        for name in names {
-            for ext in exts {
+    private func modelCandidates() -> [(URL, String)] {
+        let fm = FileManager.default
+        var result: [(URL, String)] = []
+        let repoResources = fm.homeDirectoryForCurrentUser.appendingPathComponent("sip-id/Resources")
+        for name in ["yolo26m", "yolo11m", "yolo11s", "yolo11n"] {
+            for ext in ["mlmodelc", "mlpackage"] {
                 if let url = Bundle.main.url(forResource: name, withExtension: ext) {
-                    candidates.append((url, name))
+                    result.append((url, name))
                 }
             }
-            if let appSupportDir {
-                let cached = appSupportDir.appendingPathComponent("\(name).mlmodelc")
-                if fm.fileExists(atPath: cached.path) {
-                    candidates.append((cached, name))
-                }
-            }
-            let cwd = URL(fileURLWithPath: fm.currentDirectoryPath)
-            let homeRepo = fm.homeDirectoryForCurrentUser.appendingPathComponent("sip-id/Resources")
-            for dir in [cwd.appendingPathComponent("Resources"), homeRepo, cwd] {
-                for ext in exts {
-                    let url = dir.appendingPathComponent("\(name).\(ext)")
-                    if fm.fileExists(atPath: url.path) {
-                        candidates.append((url, name))
-                    }
-                }
+            let repoURL = repoResources.appendingPathComponent("\(name).mlpackage")
+            if fm.fileExists(atPath: repoURL.path) {
+                result.append((repoURL, name))
             }
         }
-
-        return candidates
+        return result
     }
 
-    private func updateStatus(_ status: DetectorEngineStatus) {
-        engineStatus = status
-        onEngineStatusChanged?(status)
-    }
+    // MARK: - Frame processing
 
-    private static func normalizeVesselLabel(_ raw: String) -> String {
-        let id = raw.lowercased()
-        if id.contains("bottle") || id.contains("flask") {
-            return "BOTTLE"
-        }
-        if id.contains("glass") || id.contains("cup") || id.contains("mug") || id.contains("tumbler") {
-            return "GLASS"
-        }
-        return "VESSEL"
-    }
-
-    // MARK: - Frame Processing
-
-    func captureOutput(
-        _ output: AVCaptureOutput,
-        didOutput sampleBuffer: CMSampleBuffer,
-        from connection: AVCaptureConnection
-    ) {
-        guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
-
-        bufferLock.lock()
-        latestPixelBuffer = pixelBuffer
-        bufferLock.unlock()
-
-        guard !isProcessingFrame else { return }
-        isProcessingFrame = true
-        defer { isProcessingFrame = false }
-
+    func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
+        guard acceptsFrames, let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         let now = CACurrentMediaTime()
-        fpsFrameCount += 1
-        if now - fpsWindowStart >= 0.5 {
-            measuredFPS = Double(fpsFrameCount) / (now - fpsWindowStart)
-            fpsFrameCount = 0
+
+        fpsCount += 1
+        if now - fpsWindowStart >= 1.0 {
+            measuredFPS = Double(fpsCount) / (now - fpsWindowStart)
+            fpsCount = 0
             fpsWindowStart = now
+            let rounded = Int(measuredFPS.rounded())
+            if rounded != lastReportedFPS {
+                lastReportedFPS = rounded
+                emit(.fps(rounded))
+            }
         }
 
-        let videoSize = CGSize(
-            width: CVPixelBufferGetWidth(pixelBuffer),
-            height: CVPixelBufferGetHeight(pixelBuffer)
-        )
-
-        let faceRequest = VNDetectFaceLandmarksRequest()
-        let handRequest = VNDetectHumanHandPoseRequest()
-        handRequest.maximumHandCount = 2
-
+        let videoSize = CGSize(width: CVPixelBufferGetWidth(pixelBuffer), height: CVPixelBufferGetHeight(pixelBuffer))
         var requests: [VNRequest] = [faceRequest, handRequest]
-        if let yoloRequest {
-            requests.append(yoloRequest)
-        }
-
+        if let yoloRequest { requests.append(yoloRequest) }
         let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: .up, options: [:])
         do {
             try handler.perform(requests)
@@ -361,208 +414,276 @@ final class CameraPipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
             return
         }
 
-        var rawFaceRect: CGRect?
-        var rawMouthRect: CGRect?
-        var lipPoints: [CGPoint] = []
-        var eyePoints: [CGPoint] = []
+        let analysis = analyze(now: now, videoSize: videoSize)
+        let events = machine.step(analysis.signals)
 
-        if let faces = faceRequest.results,
-           let primaryFace = faces.max(by: {
-               ($0.boundingBox.width * $0.boundingBox.height) < ($1.boundingBox.width * $1.boundingBox.height)
-           }) {
-            let faceVisionBox = primaryFace.boundingBox
-            rawFaceRect = CoordinateMapper.visionToMirroredTopLeft(faceVisionBox)
+        var currentImage: CGImage?
+        func current() -> CGImage? {
+            if currentImage == nil { currentImage = renderProofImage(pixelBuffer) }
+            return currentImage
+        }
 
-            if let landmarks = primaryFace.landmarks {
-                if let outerLips = landmarks.outerLips {
-                    let mapped = outerLips.normalizedPoints.map { pt -> CGPoint in
-                        let imgPt = CGPoint(
-                            x: faceVisionBox.origin.x + pt.x * faceVisionBox.width,
-                            y: faceVisionBox.origin.y + pt.y * faceVisionBox.height
-                        )
-                        return CoordinateMapper.visionToMirroredTopLeft(imgPt)
-                    }
-                    lipPoints = mapped
-                    rawMouthRect = boundingRect(of: mapped, padding: 0.012)
+        if now - lastRingPush >= 0.12 {
+            lastRingPush = now
+            if let img = current() {
+                ring.append((now, img))
+                ring.removeAll { now - $0.time > 1.6 }
+            }
+        }
+
+        for event in events {
+            switch event {
+            case .sipStarted:
+                bumpEpisode()
+                sipStartTime = now
+            case .capture(let role, let lookback):
+                let target = now - lookback
+                var image: CGImage?
+                var capturedAt = now
+                if lookback > 0.05, let match = ring.min(by: { abs($0.time - target) < abs($1.time - target) }) {
+                    image = match.image
+                    capturedAt = match.time
+                } else {
+                    image = current()
                 }
-
-                for eyeRegion in [landmarks.leftEye, landmarks.rightEye].compactMap({ $0 }) {
-                    let mappedEye = eyeRegion.normalizedPoints.map { pt -> CGPoint in
-                        let imgPt = CGPoint(
-                            x: faceVisionBox.origin.x + pt.x * faceVisionBox.width,
-                            y: faceVisionBox.origin.y + pt.y * faceVisionBox.height
-                        )
-                        return CoordinateMapper.visionToMirroredTopLeft(imgPt)
-                    }
-                    eyePoints.append(contentsOf: mappedEye)
+                if let image {
+                    enqueueEncode(image, role: role, capturedAt: capturedAt)
                 }
-            }
-
-            if rawMouthRect == nil, let faceMirrored = rawFaceRect {
-                rawMouthRect = CGRect(
-                    x: faceMirrored.minX + faceMirrored.width * 0.28,
-                    y: faceMirrored.minY + faceMirrored.height * 0.66,
-                    width: faceMirrored.width * 0.44,
-                    height: faceMirrored.height * 0.22
-                )
-            }
-        }
-
-        let smoothedFace = faceSmoother.update(with: rawFaceRect, timestamp: now)
-        let smoothedMouth = mouthSmoother.update(with: rawMouthRect, timestamp: now)
-
-        var closestHandRect: CGRect?
-        if let hands = handRequest.results, !hands.isEmpty {
-            let handBoxes = hands.compactMap { handBoundingBoxMirrored(from: $0) }
-            if let mouth = smoothedMouth {
-                closestHandRect = handBoxes.min(by: {
-                    CoordinateMapper.centerDistance($0, mouth) < CoordinateMapper.centerDistance($1, mouth)
-                })
-            } else {
-                closestHandRect = handBoxes.first
-            }
-        }
-        let smoothedHand = handSmoother.update(with: closestHandRect, timestamp: now)
-
-        // Parse YOLO11m CoreML vessel detections using true objectness confidence
-        var rawCandidate: (label: String, confidence: Float, rect: CGRect, isFallback: Bool)?
-
-        if let yoloResults = yoloRequest?.results as? [VNRecognizedObjectObservation] {
-            let matches = yoloResults.compactMap { obs -> (label: String, confidence: Float, rect: CGRect, score: Float)? in
-                guard let top = obs.labels.first else { return nil }
-                let id = top.identifier.lowercased()
-                let isVessel = Self.vesselKeywords.contains(id)
-                    || id.contains("bottle")
-                    || id.contains("cup")
-                    || id.contains("glass")
-                guard isVessel else { return nil }
-
-                let conf = min(obs.confidence, top.confidence)
-                guard conf >= confidenceThreshold else { return nil }
-
-                let rect = CoordinateMapper.visionToMirroredTopLeft(obs.boundingBox)
-                let area = rect.width * rect.height
-                // Reject tiny background clutter far behind the user
-                guard area >= 0.006 else { return nil }
-
-                // Prefer confident vessels that are larger (foreground) and closer to the user's hands/mouth
-                var priorityScore = conf + Float(min(0.18, area * 1.4))
-                if let hand = smoothedHand, rect.intersects(hand.insetBy(dx: -0.08, dy: -0.08)) {
-                    priorityScore += 0.25
+            case .tooShort:
+                bumpEpisode()
+            case .completed(let evidence):
+                let id = episodeID
+                let start = sipStartTime
+                encodeQueue.async { [weak self] in
+                    guard let self, id == self.encodeEpisodeID else { return }
+                    let selected = SipEpisodeMachine.selectProofFrames(self.episodeFrames, sipStart: start)
+                    self.emit(.episodeReady(frames: selected, evidence: evidence))
                 }
-                if let mouth = smoothedMouth {
-                    let dist = Float(CoordinateMapper.centerDistance(rect, mouth))
-                    priorityScore += max(0, 0.20 - dist * 0.35)
-                }
-                return (Self.normalizeVesselLabel(id), conf, rect, priorityScore)
+            case .armed, .disarmed:
+                break
             }
-
-            if let best = matches.max(by: { $0.score < $1.score }) {
-                rawCandidate = (best.label, best.confidence, best.rect, false)
-            }
+            emit(.machine(event))
         }
 
-        if rawCandidate == nil, yoloRequest == nil, let mouth = smoothedMouth, let hand = smoothedHand {
-            if CoordinateMapper.isHandAtMouth(hand: hand, mouth: mouth, face: smoothedFace) {
-                rawCandidate = ("VESSEL", 0.72, hand, true)
-            }
-        }
-
-        // Temporal confirmation: require 2 consecutive hits to start a new lock (eliminates 1-frame glitches)
-        let confirmedRawRect: CGRect?
-        if let cand = rawCandidate {
-            consecutiveVesselHits = min(10, consecutiveVesselHits + 1)
-            let alreadyLocked = (now - lastVesselSeenAt) <= 1.05
-            if alreadyLocked || consecutiveVesselHits >= 2 {
-                confirmedRawRect = cand.rect
-                // Label hysteresis: don't flip-flop GLASS <-> BOTTLE unless strong override or stale
-                let labelAge = now - stableLabelUpdatedAt
-                if cand.label == stableVesselLabel || labelAge > 1.8 || cand.confidence > (stableLabelConfidence + 0.18) {
-                    stableVesselLabel = cand.label
-                    stableLabelConfidence = cand.confidence
-                    stableLabelUpdatedAt = now
-                }
-                smoothedConfidence = smoothedConfidence == 0
-                    ? cand.confidence
-                    : (smoothedConfidence * 0.72 + cand.confidence * 0.28)
-                lastVesselWasFallback = cand.isFallback
-                lastVesselSeenAt = now
-            } else {
-                confirmedRawRect = nil
-            }
-        } else {
-            consecutiveVesselHits = 0
-            confirmedRawRect = nil
-        }
-
-        let smoothedVesselRect = vesselSmoother.update(with: confirmedRawRect, timestamp: now)
-        let finalVessel: DetectedVessel?
-        if let rect = smoothedVesselRect, (now - lastVesselSeenAt) <= 1.05 {
-            finalVessel = DetectedVessel(
-                label: stableVesselLabel,
-                confidence: smoothedConfidence,
-                rect: rect,
-                isHandFallback: lastVesselWasFallback
-            )
-        } else {
-            finalVessel = nil
-        }
-
-        var nearMouth = false
-        var handNearMouth = false
-        var proximity: CGFloat?
-
-        if let mouth = smoothedMouth {
-            if let vessel = finalVessel {
-                proximity = CoordinateMapper.centerDistance(vessel.rect, mouth)
-                nearMouth = CoordinateMapper.isVesselApproachingMouth(vessel: vessel.rect, mouth: mouth, face: smoothedFace)
-            }
-            if let hand = smoothedHand {
-                handNearMouth = CoordinateMapper.isHandAtMouth(hand: hand, mouth: mouth, face: smoothedFace)
-            }
-        }
-
-        let trackingFrame = VisionTrackingFrame(
+        let frame = VisionTrackingFrame(
             timestamp: now,
             videoSize: videoSize,
-            faceRect: smoothedFace,
-            mouthRect: smoothedMouth,
-            lipPoints: lipPoints,
-            eyePoints: eyePoints,
-            vessel: finalVessel,
-            handRect: smoothedHand,
-            vesselNearMouth: nearMouth,
-            handNearMouth: handNearMouth,
-            proximityNormalized: proximity,
+            faceRect: analysis.face,
+            mouthRect: analysis.mouthRect,
+            mouthPoint: analysis.mouthPoint,
+            lipPoints: analysis.lips,
+            eyePoints: analysis.eyes,
+            vessel: analysis.vessel,
+            handRect: analysis.hand,
+            vesselNearMouth: analysis.signals.vesselNearMouth,
+            handNearMouth: analysis.signals.handNearMouth,
+            contact: machine.isContactActive,
             fps: measuredFPS
         )
+        store.publish(frame, sip: machine.snapshot)
 
-        onTrackingFrame?(trackingFrame)
-    }
-
-    private func boundingRect(of points: [CGPoint], padding: CGFloat) -> CGRect? {
-        guard let first = points.first else { return nil }
-        var minX = first.x, maxX = first.x
-        var minY = first.y, maxY = first.y
-        for p in points {
-            minX = min(minX, p.x)
-            maxX = max(maxX, p.x)
-            minY = min(minY, p.y)
-            maxY = max(maxY, p.y)
+        let faceVisible = analysis.face != nil
+        if faceVisible != lastFaceVisible {
+            lastFaceVisible = faceVisible
+            emit(.faceVisibility(faceVisible))
         }
-        return CGRect(
-            x: max(0, minX - padding),
-            y: max(0, minY - padding),
-            width: min(1, (maxX - minX) + padding * 2),
-            height: min(1, (maxY - minY) + padding * 2)
-        )
     }
 
-    private func handBoundingBoxMirrored(from observation: VNHumanHandPoseObservation) -> CGRect? {
-        guard let recognized = try? observation.recognizedPoints(.all) else { return nil }
-        let confident = recognized.values.filter { $0.confidence > 0.30 }
-        guard confident.count >= 4 else { return nil }
-        let pts = confident.map { CoordinateMapper.visionToMirroredTopLeft($0.location) }
-        return boundingRect(of: pts, padding: 0.03)
+    private struct FrameAnalysis {
+        var face: CGRect?
+        var mouthRect: CGRect?
+        var mouthPoint: CGPoint?
+        var lips: [CGPoint]
+        var eyes: [CGPoint]
+        var hand: CGRect?
+        var vessel: DetectedVessel?
+        var signals: SipSignals
+    }
+
+    private func analyze(now: TimeInterval, videoSize: CGSize) -> FrameAnalysis {
+        // Face + mouth
+        var rawFace: CGRect?
+        var rawMouthPoint: CGPoint?
+        var rawMouthRect: CGRect?
+        var rawLips: [CGPoint] = []
+        var eyes: [CGPoint] = []
+
+        if let face = faceRequest.results?.max(by: { $0.boundingBox.width * $0.boundingBox.height < $1.boundingBox.width * $1.boundingBox.height }) {
+            let box = face.boundingBox
+            rawFace = CoordinateMapper.visionToMirroredTopLeft(box)
+            func toMirrored(_ p: CGPoint) -> CGPoint {
+                CoordinateMapper.visionToMirroredTopLeft(CGPoint(x: box.origin.x + p.x * box.width, y: box.origin.y + p.y * box.height))
+            }
+            if let lips = face.landmarks?.outerLips, lips.pointCount > 2 {
+                rawLips = lips.normalizedPoints.map(toMirrored)
+                let xs = rawLips.map(\.x), ys = rawLips.map(\.y)
+                if let minX = xs.min(), let maxX = xs.max(), let minY = ys.min(), let maxY = ys.max() {
+                    rawMouthRect = CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+                    rawMouthPoint = CGPoint(x: (minX + maxX) / 2, y: (minY + maxY) / 2)
+                }
+            }
+            for region in [face.landmarks?.leftEye, face.landmarks?.rightEye].compactMap({ $0 }) {
+                eyes.append(contentsOf: region.normalizedPoints.map(toMirrored))
+            }
+            if rawMouthPoint == nil, let f = rawFace {
+                rawMouthPoint = CGPoint(x: f.midX, y: f.minY + f.height * 0.78)
+                rawMouthRect = CGRect(x: f.midX - f.width * 0.2, y: f.minY + f.height * 0.7, width: f.width * 0.4, height: f.height * 0.16)
+            }
+        }
+
+        let face = faceFilter.update(rawFace, at: now)
+        if let f = face {
+            lastFaceWidthPx = f.width * videoSize.width
+        }
+
+        var mouthPoint: CGPoint?
+        var mouthRect: CGRect?
+        var lips: [CGPoint] = []
+        if let raw = rawMouthPoint, let rawRect = rawMouthRect {
+            let smoothed = mouthFilter.update(raw, at: now)
+            let dx = smoothed.x - raw.x, dy = smoothed.y - raw.y
+            mouthPoint = smoothed
+            mouthRect = rawRect.offsetBy(dx: dx, dy: dy)
+            lips = rawLips.map { CGPoint(x: $0.x + dx, y: $0.y + dy) }
+            lastMouth = (smoothed, mouthRect!, now)
+        } else if let last = lastMouth {
+            // Face hidden by the glass/hand or head tilted back: keep the last mouth position for a while.
+            let maxAge: TimeInterval = machine.stage == .sipping ? 4.0 : 1.0
+            if now - last.at <= maxAge {
+                mouthPoint = last.point
+                mouthRect = last.rect
+            } else {
+                lastMouth = nil
+                mouthFilter.reset()
+            }
+        }
+
+        // Hands: prefer the one holding the tracked vessel, else the one closest to the mouth.
+        let handBoxes: [CGRect] = (handRequest.results ?? []).compactMap { obs in
+            guard let points = try? obs.recognizedPoints(.all) else { return nil }
+            let confident = points.values.filter { $0.confidence > 0.3 }
+            guard confident.count >= 4 else { return nil }
+            let mapped = confident.map { CoordinateMapper.visionToMirroredTopLeft($0.location) }
+            let xs = mapped.map(\.x), ys = mapped.map(\.y)
+            guard let minX = xs.min(), let maxX = xs.max(), let minY = ys.min(), let maxY = ys.max() else { return nil }
+            return CGRect(x: minX - 0.02, y: minY - 0.02, width: maxX - minX + 0.04, height: maxY - minY + 0.04)
+        }
+        var rawHand: CGRect?
+        if let vesselRect = vesselTracker.lastRect, let best = handBoxes.max(by: { Geometry.iou($0, vesselRect) < Geometry.iou($1, vesselRect) }),
+           Geometry.iou(best, vesselRect) > 0.01 {
+            rawHand = best
+        } else if let mouthPoint {
+            rawHand = handBoxes.min(by: {
+                Geometry.distance(from: mouthPoint, to: $0) < Geometry.distance(from: mouthPoint, to: $1)
+            })
+        } else {
+            rawHand = handBoxes.max(by: { $0.width * $0.height < $1.width * $1.height })
+        }
+        let hand = handFilter.update(rawHand, at: now)
+
+        // Vessels
+        let candidates: [VesselCandidate] = ((yoloRequest?.results as? [VNRecognizedObjectObservation]) ?? [])
+            .compactMap { VesselCandidate(observation: $0) }
+            .filter { $0.rect.width * $0.rect.height >= 0.004 }
+
+        var vessel: DetectedVessel?
+        var vesselVisible = false
+        var vesselInHand = false
+        var occludedInHand = false
+        var vesselConfidence: Float = 0
+        var vesselLabel: String?
+
+        if yoloRequest != nil {
+            let out = vesselTracker.update(candidates: candidates, hand: hand, mouth: mouthPoint, now: now, videoSize: videoSize)
+            vessel = out.vessel
+            vesselVisible = out.visible
+            vesselInHand = out.inHand
+            occludedInHand = out.occludedInHand
+            vesselConfidence = out.confidence
+            vesselLabel = out.label
+        } else if let hand {
+            // No detector model: treat a raised hand as the vessel so the flow still works.
+            vessel = DetectedVessel(label: "VESSEL", confidence: 0.5, rect: hand, isOccluded: false, isHandFallback: true)
+            vesselVisible = true
+            vesselInHand = true
+            vesselConfidence = 0.5
+            vesselLabel = "VESSEL"
+        }
+
+        // Proximity tests in pixel space, scaled by face width.
+        let faceWidthPx = lastFaceWidthPx > 0 ? lastFaceWidthPx : videoSize.width * 0.2
+        var vesselNearMouth = false
+        var handNearMouth = false
+        if let mouthPoint {
+            let mouthPx = Geometry.toPixels(mouthPoint, videoSize)
+            if vesselVisible, let v = vessel {
+                vesselNearMouth = Geometry.distance(from: mouthPx, to: Geometry.toPixels(v.rect, videoSize)) <= faceWidthPx * 0.22
+            }
+            if let hand {
+                handNearMouth = Geometry.distance(from: mouthPx, to: Geometry.toPixels(hand, videoSize)) <= faceWidthPx * 0.20
+            }
+        }
+
+        let signals = SipSignals(
+            time: now,
+            faceVisible: face != nil,
+            vesselVisible: vesselVisible,
+            vesselLabel: vesselLabel,
+            vesselConfidence: vesselConfidence,
+            vesselNearMouth: vesselNearMouth,
+            vesselInHand: vesselInHand,
+            vesselOccludedInHand: occludedInHand,
+            handVisible: hand != nil,
+            handNearMouth: handNearMouth
+        )
+
+        return FrameAnalysis(face: face, mouthRect: mouthRect, mouthPoint: mouthPoint, lips: lips, eyes: eyes, hand: hand, vessel: vessel, signals: signals)
+    }
+
+    // MARK: - Proof frames
+
+    private func renderProofImage(_ pixelBuffer: CVPixelBuffer) -> CGImage? {
+        let mirrored = CIImage(cvPixelBuffer: pixelBuffer).oriented(.upMirrored)
+        let extent = mirrored.extent
+        let scale = min(1.0, 768.0 / max(1, extent.width))
+        let scaled = mirrored.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        return ciContext.createCGImage(scaled, from: scaled.extent.integral)
+    }
+
+    private func enqueueEncode(_ image: CGImage, role: ProofRole, capturedAt: TimeInterval) {
+        let id = episodeID
+        let start = sipStartTime
+        encodeQueue.async { [weak self] in
+            guard let self, id == self.encodeEpisodeID else { return }
+            let rep = NSBitmapImageRep(cgImage: image)
+            guard let jpeg = rep.representation(using: .jpeg, properties: [.compressionFactor: 0.85]) else { return }
+            let frame = ProofFrame(
+                index: self.episodeFrames.count + 1,
+                role: role,
+                capturedAt: capturedAt,
+                offsetSeconds: capturedAt - start,
+                thumbnail: NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height)),
+                jpegData: jpeg
+            )
+            self.episodeFrames.append(frame)
+            self.emit(.frameCaptured(frame))
+        }
+    }
+
+    // MARK: - Self-test support
+
+    /// Runs the detector synchronously on a still image (used by `--selftest-detect`).
+    func debugDetect(cgImage: CGImage) -> (faces: Int, hands: Int, candidates: [VesselCandidate], model: String) {
+        var result: (Int, Int, [VesselCandidate], String) = (0, 0, [], "")
+        visionQueue.sync {
+            loadModelIfNeeded()
+            var requests: [VNRequest] = [faceRequest, handRequest]
+            if let yoloRequest { requests.append(yoloRequest) }
+            let handler = VNImageRequestHandler(cgImage: cgImage, orientation: .up, options: [:])
+            try? handler.perform(requests)
+            let cands = ((yoloRequest?.results as? [VNRecognizedObjectObservation]) ?? []).compactMap { VesselCandidate(observation: $0) }
+            result = (faceRequest.results?.count ?? 0, handRequest.results?.count ?? 0, cands.sorted { $0.score > $1.score }, engineStatus.badgeText)
+        }
+        return result
     }
 }

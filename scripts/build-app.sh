@@ -20,16 +20,24 @@ cp "$BIN_PATH" "$MACOS_DIR/SipID"
 chmod +x "$MACOS_DIR/SipID"
 cp "$ROOT_DIR/Config/Info.plist" "$CONTENTS/Info.plist"
 
-if [ -d "$ROOT_DIR/Resources/yolo11m.mlpackage" ]; then
+MODEL=""
+for candidate in yolo26m yolo11m yolo11s yolo11n; do
+    if [ -d "$ROOT_DIR/Resources/$candidate.mlpackage" ]; then
+        MODEL="$candidate"
+        break
+    fi
+done
+
+if [ -n "$MODEL" ]; then
     if xcrun --find coremlcompiler >/dev/null 2>&1; then
-        echo "Compiling yolo11m.mlpackage -> yolo11m.mlmodelc..."
-        xcrun coremlcompiler compile "$ROOT_DIR/Resources/yolo11m.mlpackage" "$RES_DIR"
+        echo "Compiling $MODEL.mlpackage -> $MODEL.mlmodelc..."
+        xcrun coremlcompiler compile "$ROOT_DIR/Resources/$MODEL.mlpackage" "$RES_DIR" >/dev/null
     else
-        echo "Embedding yolo11m.mlpackage (compiled & cached on-device at first launch)..."
-        cp -R "$ROOT_DIR/Resources/yolo11m.mlpackage" "$RES_DIR/yolo11m.mlpackage"
+        echo "Embedding $MODEL.mlpackage (compiled on first launch)..."
+        cp -R "$ROOT_DIR/Resources/$MODEL.mlpackage" "$RES_DIR/$MODEL.mlpackage"
     fi
 else
-    echo "Warning: Resources/yolo11m.mlpackage not found; SipID will use Apple Vision hand fallback until exported."
+    echo "Warning: no YOLO CoreML model in Resources/. Run scripts/export-yolo-coreml.py first."
 fi
 
 echo "Ad-hoc signing SipID.app..."

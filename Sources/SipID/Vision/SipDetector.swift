@@ -2,10 +2,14 @@ import AppKit
 import CoreGraphics
 import Foundation
 
+// MARK: - Shared tracking models
+
 struct DetectedVessel: Equatable {
     let label: String
     let confidence: Float
     let rect: CGRect // Mirrored top-left normalized [0, 1]
+    /// True while the glass is hidden against the face and the box is following the hand that holds it.
+    let isOccluded: Bool
     let isHandFallback: Bool
 }
 
@@ -14,23 +18,77 @@ struct VisionTrackingFrame {
     let videoSize: CGSize
     let faceRect: CGRect?
     let mouthRect: CGRect?
+    let mouthPoint: CGPoint?
     let lipPoints: [CGPoint]
     let eyePoints: [CGPoint]
     let vessel: DetectedVessel?
     let handRect: CGRect?
     let vesselNearMouth: Bool
     let handNearMouth: Bool
-    let proximityNormalized: CGFloat?
+    let contact: Bool
     let fps: Double
 }
 
-struct ProofFrame: Identifiable {
+enum ProofRole: String {
+    case approach
+    case sip
+    case release
+
+    var label: String {
+        switch self {
+        case .approach: return "APPROACH"
+        case .sip: return "SIP"
+        case .release: return "LOWER"
+        }
+    }
+}
+
+struct ProofFrame: Identifiable, Equatable {
     let id = UUID()
-    let index: Int
-    let offsetSeconds: Double
+    var index: Int
+    let role: ProofRole
+    let capturedAt: TimeInterval
+    var offsetSeconds: Double
     let thumbnail: NSImage
     let jpegData: Data
+
+    static func == (lhs: ProofFrame, rhs: ProofFrame) -> Bool { lhs.id == rhs.id }
 }
+
+/// What the on-device tracker saw during one sip. Sent to the judge as context and used as a fallback verdict.
+struct SipEvidence: Equatable {
+    var contactSeconds: Double = 0
+    var durationSeconds: Double = 0
+    var sawVesselAtMouth = false
+    var sawVesselInHandAtMouth = false
+    var sawOcclusionAtMouth = false
+    var vesselLabel = "GLASS"
+    var peakVesselConfidence: Float = 0
+    var manual = false
+
+    /// Strong enough to unlock on-device when the cloud/local judge is unreachable.
+    var isStrong: Bool {
+        !manual
+            && contactSeconds >= 1.0
+            && (sawVesselAtMouth || sawVesselInHandAtMouth)
+            && peakVesselConfidence >= 0.30
+    }
+
+    var promptSummary: String {
+        if manual {
+            return "The user triggered capture manually (no automatic sip detection)."
+        }
+        var parts: [String] = []
+        parts.append(String(format: "a %@ was tracked (peak detector confidence %.0f%%)", vesselLabel.lowercased(), Double(peakVesselConfidence) * 100))
+        parts.append(String(format: "it stayed at the mouth for about %.1fs", contactSeconds))
+        if sawOcclusionAtMouth {
+            parts.append("it was briefly hidden against the face, which is normal for clear glasses")
+        }
+        return "On-device tracker notes (hints only, judge from the images): " + parts.joined(separator: "; ") + "."
+    }
+}
+
+// MARK: - HUD phase
 
 enum HUDAccentState {
     case amber
@@ -43,8 +101,8 @@ enum HUDAccentState {
 enum HydrationPhase: Equatable {
     case idle
     case scanning
-    case vesselLocked(label: String)
-    case drinking(progress: Double, capturedCount: Int, startedAt: TimeInterval, totalDuration: TimeInterval)
+    case armed(label: String)
+    case sipping
     case verifying
     case verified(HydrationVerdict)
     case rejected(HydrationVerdict)
@@ -52,213 +110,332 @@ enum HydrationPhase: Equatable {
     var statusTitle: String {
         switch self {
         case .idle: return "STANDBY"
-        case .scanning: return "SIP ID · SHOW GLASS OR BOTTLE"
-        case .vesselLocked(let label): return "\(label.uppercased()) ARMED · RAISE TO DRINK"
-        case .drinking(_, let count, _, _): return "DRINKING DETECTED · CAPTURING \(count)/4"
-        case .verifying: return "ANALYZING 4 PROOF FRAMES…"
-        case .verified: return "SIP ID · CONFIRMED"
-        case .rejected: return "SIP ID · TRY AGAIN"
-        }
-    }
-
-    var subtitle: String {
-        switch self {
-        case .idle: return "Ready"
-        case .scanning: return "Hold your bottle or glass in view so SipID can lock on"
-        case .vesselLocked: return "Bring it to your lips — capture starts automatically"
-        case .drinking: return "Keep drinking naturally, then lower your glass"
-        case .verifying: return "Vision AI verifying your sip sequence"
-        case .verified(let v): return v.roast
-        case .rejected(let v): return v.roast
+        case .scanning: return "HYDRATION CHECK"
+        case .armed(let label): return "\(label.uppercased()) LOCKED"
+        case .sipping: return "SIP IN PROGRESS"
+        case .verifying: return "VERIFYING"
+        case .verified: return "HYDRATION VERIFIED"
+        case .rejected: return "NOT VERIFIED"
         }
     }
 
     var accentState: HUDAccentState {
         switch self {
         case .idle, .scanning: return .amber
-        case .vesselLocked: return .cyan
-        case .drinking, .verifying: return .emerald
+        case .armed: return .cyan
+        case .sipping, .verifying: return .emerald
         case .verified: return .verified
         case .rejected: return .rejected
         }
     }
 
-    /// 0: Face, 1: Vessel Armed, 2: Sip Capture, 3: AI Verify, 4: Confirmed
+    /// 0: Face, 1: Vessel, 2: Sip, 3: Verify, 4: Done
     var pipelineStepIndex: Int {
         switch self {
         case .idle, .scanning: return 0
-        case .vesselLocked: return 1
-        case .drinking: return 2
+        case .armed: return 1
+        case .sipping: return 2
         case .verifying: return 3
         case .verified: return 4
         case .rejected: return 1
         }
     }
+
+    var isTerminal: Bool {
+        switch self {
+        case .verifying, .verified, .rejected: return true
+        default: return false
+        }
+    }
 }
 
-/// Committed-burst state machine:
-/// 1. Arms as soon as a real vessel (glass/cup/bottle) is seen and stays armed for 4.5s.
-/// 2. Triggers as soon as the vessel approaches the mouth OR (while armed) a hand raises to the mouth.
-/// 3. Once triggered, COMMITS cleanly through all 4 frames (~2.35s total) even if the glass
-///    disappears against the user's face mid-sip — and snaps Frame 4 early if the glass lowers back out.
-final class SipCaptureStateMachine {
-    static let targetFrameCount = 4
-    private let captureInterval: TimeInterval = 0.78
-    private let vesselArmedWindow: TimeInterval = 4.5
-    private let totalBurstDuration: TimeInterval = 2.45
+// MARK: - Sip episode state machine
 
-    private var sipStartTime: TimeInterval?
-    private var lastCaptureTime: TimeInterval = 0
-    private var capturedCount: Int = 0
-    private var isLockedForVerdict = false
+struct SipSignals {
+    var time: TimeInterval
+    var faceVisible: Bool
+    /// The detector sees the vessel in this frame (not a ghost box).
+    var vesselVisible: Bool
+    var vesselLabel: String?
+    var vesselConfidence: Float
+    var vesselNearMouth: Bool
+    var vesselInHand: Bool
+    /// The vessel is hidden and its box is following the hand that held it.
+    var vesselOccludedInHand: Bool
+    var handVisible: Bool
+    var handNearMouth: Bool
+}
 
-    private var lastVesselSeenAt: TimeInterval = 0
-    private var lastVesselLabel: String = "glass"
-    private var hadArmedVesselPreviously = false
-    private var sawVesselOccludedOrAtMouth = false
+enum SipStage: Equatable {
+    case searching
+    case armed
+    case sipping
+    case frozen
+}
 
-    struct StepOutput {
-        let phase: HydrationPhase
-        let shouldCaptureFrame: Bool
-        let captureOffsetSeconds: Double
-        let captureIndex: Int
-        let completedCapture: Bool
-        let vesselJustAcquired: Bool
+struct SipProgressSnapshot {
+    var stage: SipStage = .searching
+    var contactSeconds: Double = 0
+    var targetSeconds: Double = 1.6
+    var isContactActive = false
+    var manual = false
+
+    var progress: Double { min(1, contactSeconds / max(0.1, targetSeconds)) }
+}
+
+enum SipMachineEvent: Equatable {
+    case armed(label: String)
+    case disarmed
+    case sipStarted(manual: Bool)
+    case capture(role: ProofRole, lookback: TimeInterval)
+    case tooShort(seconds: Double)
+    case completed(SipEvidence)
+}
+
+/// Event-driven sip detector.
+///
+/// A sip is an *episode*, not a timer: it starts when the vessel (or the hand holding it) reaches the
+/// mouth, accumulates real contact time, survives the glass vanishing against the face, and ends when
+/// the glass is lowered. Proof frames are taken across the whole episode (approach → sip → lower), so
+/// the judge always sees the actual drink no matter how slow or long it was.
+final class SipEpisodeMachine {
+    struct Config {
+        var armedWindow: TimeInterval = 6.0
+        var inHandMemory: TimeInterval = 2.5
+        var gapTolerance: TimeInterval = 0.55
+        var occlusionHold: TimeInterval = 5.0
+        var minSip: TimeInterval = 0.8
+        var targetSip: TimeInterval = 1.6
+        var maxContact: TimeInterval = 12.0
+        var firstCaptureDelay: TimeInterval = 0.25
+        var captureInterval: TimeInterval = 0.45
+        var maxSipCaptures = 24
+        var manualDuration: TimeInterval = 2.4
+        var approachLookback: TimeInterval = 0.55
+    }
+
+    var config: Config
+
+    private(set) var stage: SipStage = .searching
+    private(set) var contactSeconds: Double = 0
+    private(set) var isContactActive = false
+
+    private var lastTime: TimeInterval?
+    private var lastVesselSeenAt: TimeInterval?
+    private var lastVesselSeenNearMouth = false
+    private var lastVesselInHandAt: TimeInterval?
+    private var vesselLabel = "GLASS"
+    private var announcedLabel: String?
+    private var peakConfidence: Float = 0
+
+    private var sipStartedAt: TimeInterval = 0
+    private var lastContactAt: TimeInterval = 0
+    private var nextCaptureAt: TimeInterval = 0
+    private var sipCaptures = 0
+    private var manualUntil: TimeInterval?
+    private var isManual = false
+    private var pendingManualStart = false
+    private var evidence = SipEvidence()
+
+    init(config: Config = Config()) {
+        self.config = config
+    }
+
+    var snapshot: SipProgressSnapshot {
+        SipProgressSnapshot(
+            stage: stage,
+            contactSeconds: contactSeconds,
+            targetSeconds: config.targetSip,
+            isContactActive: isContactActive,
+            manual: isManual
+        )
     }
 
     func reset() {
-        sipStartTime = nil
-        lastCaptureTime = 0
-        capturedCount = 0
-        isLockedForVerdict = false
-        lastVesselSeenAt = 0
-        hadArmedVesselPreviously = false
-        sawVesselOccludedOrAtMouth = false
+        stage = .searching
+        contactSeconds = 0
+        isContactActive = false
+        lastTime = nil
+        lastVesselSeenAt = nil
+        lastVesselSeenNearMouth = false
+        lastVesselInHandAt = nil
+        announcedLabel = nil
+        peakConfidence = 0
+        sipStartedAt = 0
+        lastContactAt = 0
+        nextCaptureAt = 0
+        sipCaptures = 0
+        manualUntil = nil
+        isManual = false
+        pendingManualStart = false
+        evidence = SipEvidence()
     }
 
-    func triggerManualBurst(timestamp: TimeInterval) {
-        guard !isLockedForVerdict else { return }
-        startCommittedSip(at: timestamp)
+    func requestManualSip() {
+        guard stage != .frozen else { return }
+        pendingManualStart = true
     }
 
-    func enterVerifying() {
-        isLockedForVerdict = true
-    }
-
-    private func startCommittedSip(at timestamp: TimeInterval) {
-        sipStartTime = timestamp
-        lastCaptureTime = timestamp - captureInterval // capture Frame 1 right away
-        capturedCount = 0
-        sawVesselOccludedOrAtMouth = false
-    }
-
-    func process(frame: VisionTrackingFrame) -> StepOutput {
-        guard !isLockedForVerdict else {
-            return StepOutput(
-                phase: .verifying,
-                shouldCaptureFrame: false,
-                captureOffsetSeconds: 0,
-                captureIndex: capturedCount,
-                completedCapture: false,
-                vesselJustAcquired: false
-            )
+    func step(_ s: SipSignals) -> [SipMachineEvent] {
+        guard stage != .frozen else {
+            lastTime = s.time
+            return []
         }
 
-        let now = frame.timestamp
+        var events: [SipMachineEvent] = []
+        let dt = lastTime.map { min(0.12, max(0, s.time - $0)) } ?? 0
+        lastTime = s.time
 
-        if let vessel = frame.vessel {
-            lastVesselSeenAt = now
-            lastVesselLabel = vessel.label
+        if s.vesselVisible {
+            lastVesselSeenAt = s.time
+            lastVesselSeenNearMouth = s.vesselNearMouth
+            if let label = s.vesselLabel { vesselLabel = label }
+            peakConfidence = max(peakConfidence, s.vesselConfidence)
+        }
+        if s.vesselInHand || s.vesselOccludedInHand {
+            lastVesselInHandAt = s.time
         }
 
-        let isArmed = lastVesselSeenAt > 0 && (now - lastVesselSeenAt) <= vesselArmedWindow
-        let vesselJustAcquired = isArmed && !hadArmedVesselPreviously
-        hadArmedVesselPreviously = isArmed
+        let armed = lastVesselSeenAt.map { s.time - $0 <= config.armedWindow } ?? false
+        let recentlyInHand = lastVesselInHandAt.map { s.time - $0 <= config.inHandMemory } ?? false
 
-        // Start committed sip capture when:
-        // (a) vessel enters the mouth/chin approach zone, OR
-        // (b) vessel was just armed and hand rises to the mouth (covers occluded clear glasses!)
-        if sipStartTime == nil {
-            let triggeredByVessel = frame.vesselNearMouth
-            let triggeredByArmedHand = isArmed && frame.handNearMouth
-            if triggeredByVessel || triggeredByArmedHand {
-                startCommittedSip(at: now)
+        if pendingManualStart {
+            pendingManualStart = false
+            manualUntil = s.time + config.manualDuration
+            if stage == .sipping {
+                isManual = true
+                evidence.manual = true
+            } else {
+                startSip(at: s.time, manual: true, events: &events)
             }
         }
 
-        // Committed capture sequence — NEVER aborts if glass gets occluded against the face
-        if let start = sipStartTime {
-            if frame.vesselNearMouth || frame.handNearMouth || frame.vessel == nil {
-                sawVesselOccludedOrAtMouth = true
+        let manualActive = manualUntil.map { s.time < $0 } ?? false
+        let handHoldingVesselAtMouth = armed && s.handNearMouth && (recentlyInHand || s.vesselOccludedInHand)
+        let vesselVanishedAtMouth = stage == .sipping
+            && !s.vesselVisible
+            && lastVesselSeenNearMouth
+            && (lastVesselSeenAt.map { s.time - $0 <= config.occlusionHold } ?? false)
+            && !(s.handVisible && !s.handNearMouth)
+        let contact = manualActive || s.vesselNearMouth || handHoldingVesselAtMouth || vesselVanishedAtMouth
+        isContactActive = contact
+
+        if stage == .searching || stage == .armed {
+            if contact {
+                startSip(at: s.time, manual: false, events: &events)
+            } else if armed {
+                if stage != .armed || announcedLabel != vesselLabel {
+                    stage = .armed
+                    announcedLabel = vesselLabel
+                    events.append(.armed(label: vesselLabel))
+                }
+            } else if stage == .armed {
+                stage = .searching
+                announcedLabel = nil
+                peakConfidence = 0
+                events.append(.disarmed)
             }
-
-            let elapsed = max(0, now - start)
-            var shouldCapture = false
-            var offset: Double = 0
-            var nextIndex = capturedCount
-
-            // Snap Frame 4 immediately if we already have 3 frames, >= 1.85s elapsed,
-            // and the glass re-appears moving away from the mouth ("moved away" signal!).
-            let vesselLoweredAfterSip = capturedCount == (Self.targetFrameCount - 1)
-                && elapsed >= 1.85
-                && sawVesselOccludedOrAtMouth
-                && frame.vessel != nil
-                && !frame.vesselNearMouth
-
-            let dueByTimer = (now - lastCaptureTime) >= captureInterval
-
-            if capturedCount < Self.targetFrameCount && (dueByTimer || vesselLoweredAfterSip) {
-                shouldCapture = true
-                capturedCount += 1
-                nextIndex = capturedCount
-                lastCaptureTime = now
-                offset = elapsed
-            }
-
-            let timeProgress = min(1.0, elapsed / totalBurstDuration)
-            let frameProgress = Double(capturedCount) / Double(Self.targetFrameCount)
-            let progress = min(1.0, max(timeProgress, frameProgress * 0.90))
-            let done = capturedCount >= Self.targetFrameCount
-
-            if done {
-                isLockedForVerdict = true
-            }
-
-            return StepOutput(
-                phase: done
-                    ? .verifying
-                    : .drinking(
-                        progress: progress,
-                        capturedCount: capturedCount,
-                        startedAt: start,
-                        totalDuration: totalBurstDuration
-                    ),
-                shouldCaptureFrame: shouldCapture,
-                captureOffsetSeconds: offset,
-                captureIndex: nextIndex,
-                completedCapture: done,
-                vesselJustAcquired: vesselJustAcquired
-            )
         }
 
-        if isArmed {
-            return StepOutput(
-                phase: .vesselLocked(label: lastVesselLabel),
-                shouldCaptureFrame: false,
-                captureOffsetSeconds: 0,
-                captureIndex: 0,
-                completedCapture: false,
-                vesselJustAcquired: vesselJustAcquired
-            )
+        guard stage == .sipping else { return events }
+
+        if contact {
+            contactSeconds += dt
+            lastContactAt = s.time
+            if s.vesselNearMouth { evidence.sawVesselAtMouth = true }
+            if handHoldingVesselAtMouth { evidence.sawVesselInHandAtMouth = true }
+            if vesselVanishedAtMouth { evidence.sawOcclusionAtMouth = true }
+        }
+        evidence.contactSeconds = contactSeconds
+        evidence.vesselLabel = vesselLabel
+        evidence.peakVesselConfidence = peakConfidence
+
+        if contact, s.time >= nextCaptureAt, sipCaptures < config.maxSipCaptures {
+            events.append(.capture(role: .sip, lookback: 0))
+            sipCaptures += 1
+            nextCaptureAt = s.time + config.captureInterval
         }
 
-        return StepOutput(
-            phase: .scanning,
-            shouldCaptureFrame: false,
-            captureOffsetSeconds: 0,
-            captureIndex: 0,
-            completedCapture: false,
-            vesselJustAcquired: vesselJustAcquired
-        )
+        let gap = s.time - lastContactAt
+        if contactSeconds >= config.maxContact || (gap > config.gapTolerance && !manualActive) {
+            if contactSeconds >= config.minSip || isManual {
+                if sipCaptures == 0 {
+                    events.append(.capture(role: .sip, lookback: min(1.0, gap)))
+                }
+                events.append(.capture(role: .release, lookback: 0))
+                evidence.durationSeconds = s.time - sipStartedAt
+                events.append(.completed(evidence))
+                stage = .frozen
+                isContactActive = false
+            } else {
+                events.append(.tooShort(seconds: contactSeconds))
+                abandonSip(armed: armed, events: &events)
+            }
+        }
+
+        return events
+    }
+
+    private func startSip(at time: TimeInterval, manual: Bool, events: inout [SipMachineEvent]) {
+        stage = .sipping
+        sipStartedAt = time
+        lastContactAt = time
+        contactSeconds = 0
+        sipCaptures = 0
+        nextCaptureAt = time + config.firstCaptureDelay
+        isManual = manual
+        evidence = SipEvidence()
+        evidence.manual = manual
+        evidence.vesselLabel = vesselLabel
+        evidence.peakVesselConfidence = peakConfidence
+        events.append(.sipStarted(manual: manual))
+        events.append(.capture(role: .approach, lookback: config.approachLookback))
+    }
+
+    private func abandonSip(armed: Bool, events: inout [SipMachineEvent]) {
+        contactSeconds = 0
+        sipCaptures = 0
+        isManual = false
+        manualUntil = nil
+        isContactActive = false
+        lastVesselSeenNearMouth = false
+        if armed {
+            stage = .armed
+            announcedLabel = vesselLabel
+            events.append(.armed(label: vesselLabel))
+        } else {
+            stage = .searching
+            announcedLabel = nil
+            events.append(.disarmed)
+        }
+    }
+
+    /// Picks the final proof set: approach, three evenly spaced sip frames, and the lowering frame.
+    static func selectProofFrames(_ frames: [ProofFrame], sipStart: TimeInterval) -> [ProofFrame] {
+        let approach = frames.first { $0.role == .approach }
+        let sips = frames.filter { $0.role == .sip }
+        let release = frames.last { $0.role == .release }
+
+        var chosenSips: [ProofFrame] = sips
+        if sips.count > 3 {
+            let positions: [Double] = [0.12, 0.5, 0.88]
+            var indices: [Int] = []
+            for p in positions {
+                let idx = Int((p * Double(sips.count - 1)).rounded())
+                if !indices.contains(idx) { indices.append(idx) }
+            }
+            chosenSips = indices.map { sips[$0] }
+        }
+
+        var result: [ProofFrame] = []
+        if let approach { result.append(approach) }
+        result.append(contentsOf: chosenSips)
+        if let release { result.append(release) }
+
+        for i in result.indices {
+            result[i].index = i + 1
+            result[i].offsetSeconds = result[i].capturedAt - sipStart
+        }
+        return result
     }
 }

@@ -3,6 +3,13 @@ import Combine
 import Foundation
 import SwiftUI
 
+enum UnlockReason {
+    case verified
+    case bypass
+    case autoTimeout
+    case snooze
+}
+
 @MainActor
 final class AppState: ObservableObject {
     static let shared = AppState()
@@ -11,367 +18,619 @@ final class AppState: ObservableObject {
     let cameraPipeline = CameraPipeline()
     let hudAnimator = HUDDisplayAnimator()
 
-    @Published var isLocked: Bool = false
-    @Published var isPaused: Bool = false
+    // Countdown
+    @Published var isPaused = false
+    @Published private(set) var isSystemSuspended = false
     @Published var secondsUntilNextBreak: Int
-    @Published var lockElapsedSeconds: Int = 0
+    @Published var deferredNotice: String?
 
+    // Lock
+    @Published private(set) var isLocked = false
+    @Published private(set) var isDismissing = false
+    @Published var lockElapsedSeconds = 0
     @Published var phase: HydrationPhase = .idle
-    @Published var latestFrame: VisionTrackingFrame?
     @Published var proofFrames: [ProofFrame] = []
-    @Published var engineStatus: DetectorEngineStatus = .visionHandFallback
-    @Published var shutterFlashOpacity: Double = 0.0
-    @Published var rejectShakeValue: CGFloat = 0.0
-    @Published var judgeErrorMessage: String?
+    @Published var coachFlash: String?
+    @Published var judgeWarning: String?
+    @Published var canRetryJudge = false
+    @Published var lastVerdict: HydrationVerdict?
 
-    @Published var bypassHoldProgress: Double = 0.0
-    @Published var isHoldingBypass: Bool = false
+    // Telemetry (low-rate on purpose: never re-render the overlay at camera rate)
+    @Published var engineStatus: DetectorEngineStatus = .loading
+    @Published var cameraStatus: CameraStatus = .idle
+    @Published var faceVisible = false
+    @Published var fps = 0
 
-    private let stateMachine = SipCaptureStateMachine()
+    // Effects
+    @Published var shutterFlashOpacity = 0.0
+    @Published var rejectShakeValue: CGFloat = 0
+    @Published var bypassHoldProgress = 0.0
+    @Published var isHoldingBypass = false
+
+    private var nextCheckAt: Date
+    private var frozenRemaining: TimeInterval?
+    private var suspendReasons = Set<String>()
+    private var lockStartedAt: Date?
+    private var lastEpisode: (frames: [ProofFrame], evidence: SipEvidence)?
+    private var shutterSoundsThisSip = 0
+
     private var tickTimer: Timer?
     private var bypassTimer: Timer?
     private var verifyTask: Task<Void, Never>?
     private var postVerdictTask: Task<Void, Never>?
+    private var healthTask: Task<Void, Never>?
+    private var coachFlashTask: Task<Void, Never>?
     private var cancellables = Set<AnyCancellable>()
+    private var tickCount = 0
+    private var systemObservers: [NSObjectProtocol] = []
 
     private init() {
-        self.secondsUntilNextBreak = SettingsStore.shared.intervalMinutes * 60
-        bindPipeline()
+        let interval = TimeInterval(max(1, SettingsStore.shared.intervalMinutes) * 60)
+        nextCheckAt = Date().addingTimeInterval(interval)
+        secondsUntilNextBreak = Int(interval)
+        cameraPipeline.onEvent = { [weak self] event in
+            MainActor.assumeIsolated {
+                self?.handle(event)
+            }
+        }
         bindSettings()
-        startMasterTimer()
+        observeSystem()
+        startTicking()
     }
 
-    var lockRemainingSeconds: Int {
-        max(0, settings.lockDurationSeconds - lockElapsedSeconds)
-    }
+    // MARK: - Derived
+
+    var lockRemainingSeconds: Int { max(0, settings.lockDurationSeconds - lockElapsedSeconds) }
 
     var canUseEmergencyBypass: Bool {
-        lockElapsedSeconds >= settings.lockDurationSeconds
+        lockElapsedSeconds >= settings.lockDurationSeconds || cameraStatus.isBlocked
     }
 
-    var activeJudgeDisplayName: String {
-        switch settings.judgeProvider {
-        case .gemini:
-            return "GEMINI · \(settings.geminiModel.uppercased())"
-        case .ollama:
-            return "OLLAMA · \(settings.ollamaModel.uppercased())"
-        case .localOnly:
-            return "VISION ONLY"
+    var activeJudgeDisplayName: String { settings.judgeDisplayName }
+
+    var formattedCountdown: String {
+        String(format: "%02d:%02d", secondsUntilNextBreak / 60, secondsUntilNextBreak % 60)
+    }
+
+    var countdownCaption: String {
+        if isPaused { return "PAUSED" }
+        if isSystemSuspended { return "PAUSED WHILE AWAY" }
+        return "NEXT HYDRATION CHECK"
+    }
+
+    var coachMessage: String {
+        if let coachFlash { return coachFlash }
+        switch phase {
+        case .idle:
+            return ""
+        case .scanning:
+            switch cameraStatus {
+            case .denied: return "Camera access is off. Enable SipID in System Settings → Privacy → Camera."
+            case .unavailable: return "No camera available. You can skip this check."
+            case .starting, .idle: return "Starting camera…"
+            case .running: return faceVisible ? "Hold your glass or bottle up to the camera" : "Center your face in the frame"
+            }
+        case .armed(let label):
+            return "\(label.capitalized) locked. Bring it to your lips and take a real sip."
+        case .sipping:
+            return "Keep drinking. Lower it when you're done."
+        case .verifying:
+            return settings.judgeProvider == .localOnly ? "Checking your sip…" : "Analyzing proof frames with \(settings.judgeProvider.shortLabel.capitalized)…"
+        case .verified(let v), .rejected(let v):
+            return v.roast
         }
     }
 
-    var formattedCountdown: String {
-        let mins = secondsUntilNextBreak / 60
-        let secs = secondsUntilNextBreak % 60
-        return String(format: "%02d:%02d", mins, secs)
-    }
-
-    // MARK: - Lock Lifecycle
+    // MARK: - Lock lifecycle
 
     func triggerLockNow() {
+        guard !isLocked else { return }
+        if CameraPipeline.cameraAuthorization == .notDetermined {
+            // Ask before covering the screen, so the system prompt is never hidden behind the lock.
+            CameraPipeline.requestCameraAccess { [weak self] _ in
+                MainActor.assumeIsolated { self?.engageLock() }
+            }
+        } else {
+            engageLock()
+        }
+    }
+
+    private func engageLock() {
         guard !isLocked else { return }
         verifyTask?.cancel()
         postVerdictTask?.cancel()
         stopBypassHold()
 
         isLocked = true
+        isDismissing = false
+        lockStartedAt = Date()
         lockElapsedSeconds = 0
-        proofFrames = []
-        latestFrame = nil
-        judgeErrorMessage = nil
         phase = .scanning
-        stateMachine.reset()
+        proofFrames = []
+        lastEpisode = nil
+        lastVerdict = nil
+        coachFlash = nil
+        judgeWarning = nil
+        canRetryJudge = false
+        deferredNotice = nil
+        faceVisible = false
         hudAnimator.reset()
 
-        cameraPipeline.setConfidenceThreshold(settings.detectorConfidenceThreshold)
+        cameraPipeline.setStartThreshold(settings.detectorConfidenceThreshold)
+        cameraPipeline.setSipTiming(minSip: settings.minSipSeconds)
         cameraPipeline.start()
         OverlayWindowController.shared.show(appState: self)
-        SoundFX.shared.playLockEngage()
+        SoundFX.shared.play(.lockEngage)
+        checkJudgeHealth()
     }
 
-    func unlock(resetBreakTimer: Bool = true) {
+    func unlock(_ reason: UnlockReason) {
+        guard isLocked else { return }
         verifyTask?.cancel()
         postVerdictTask?.cancel()
+        healthTask?.cancel()
         stopBypassHold()
 
+        if reason == .bypass || reason == .autoTimeout {
+            settings.recordSkippedCheck()
+        }
+
         isLocked = false
-        phase = .idle
-        proofFrames = []
-        latestFrame = nil
-        judgeErrorMessage = nil
-        stateMachine.reset()
-        hudAnimator.reset()
-
+        isDismissing = true
         cameraPipeline.stop()
-        OverlayWindowController.shared.hide()
+        if reason != .snooze {
+            scheduleNextCheck(after: TimeInterval(max(1, settings.intervalMinutes) * 60))
+        }
 
-        if resetBreakTimer {
-            secondsUntilNextBreak = max(1, settings.intervalMinutes) * 60
+        OverlayWindowController.shared.dismiss { [weak self] in
+            guard let self, !self.isLocked else { return }
+            self.isDismissing = false
+            self.phase = .idle
+            self.proofFrames = []
+            self.coachFlash = nil
+            self.hudAnimator.reset()
         }
     }
 
     func snooze(minutes: Int = 5) {
-        if isLocked {
-            unlock(resetBreakTimer: false)
-        }
-        secondsUntilNextBreak = max(60, minutes * 60)
+        if isLocked { unlock(.snooze) }
+        scheduleNextCheck(after: TimeInterval(max(1, minutes) * 60))
     }
 
     func togglePause() {
         isPaused.toggle()
+        updateFreeze()
     }
 
     func resetBreakTimer() {
-        secondsUntilNextBreak = max(1, settings.intervalMinutes) * 60
+        scheduleNextCheck(after: TimeInterval(max(1, settings.intervalMinutes) * 60))
     }
 
     func triggerManualSipCapture() {
         guard isLocked else { return }
-        if case .verifying = phase { return }
-        if case .verified = phase { return }
+        switch phase {
+        case .verifying, .verified:
+            return
+        case .rejected:
+            resetAttempt()
+        default:
+            break
+        }
+        cameraPipeline.requestManualSip()
+    }
 
-        judgeErrorMessage = nil
-        proofFrames = []
-        stateMachine.triggerManualBurst(timestamp: CACurrentMediaTime())
+    func tryAgain() {
+        guard isLocked else { return }
+        resetAttempt()
+    }
+
+    func retryJudge() {
+        guard canRetryJudge, let episode = lastEpisode, isLocked else { return }
+        postVerdictTask?.cancel()
+        proofFrames = episode.frames
+        runJudge(frames: episode.frames, evidence: episode.evidence)
     }
 
     func switchJudgeProvider(_ provider: JudgeProvider) {
         settings.judgeProvider = provider
-        judgeErrorMessage = nil
+        judgeWarning = nil
+        if isLocked { checkJudgeHealth() }
     }
 
+    // MARK: - Emergency bypass
+
     func startBypassHold() {
-        guard !isHoldingBypass else { return }
+        guard !isHoldingBypass, canUseEmergencyBypass else { return }
         isHoldingBypass = true
         bypassHoldProgress = 0
         bypassTimer?.invalidate()
-        bypassTimer = Timer.scheduledTimer(withTimeInterval: 0.04, repeats: true) { [weak self] _ in
-            Task { @MainActor in
+        let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
                 guard let self else { return }
-                self.bypassHoldProgress = min(1.0, self.bypassHoldProgress + 0.02)
+                self.bypassHoldProgress = min(1.0, self.bypassHoldProgress + 1.0 / 120.0)
                 if self.bypassHoldProgress >= 1.0 {
                     self.stopBypassHold()
-                    self.unlock(resetBreakTimer: true)
+                    self.unlock(.bypass)
                 }
             }
         }
-        if let bypassTimer {
-            RunLoop.main.add(bypassTimer, forMode: .common)
-        }
+        RunLoop.main.add(timer, forMode: .common)
+        bypassTimer = timer
     }
 
     func stopBypassHold() {
         isHoldingBypass = false
         bypassTimer?.invalidate()
         bypassTimer = nil
-        withAnimation(.easeOut(duration: 0.15)) {
+        withAnimation(.easeOut(duration: 0.2)) {
             bypassHoldProgress = 0
         }
     }
 
-    // MARK: - Bindings & Timers
+    // MARK: - Countdown
 
-    private func bindPipeline() {
-        cameraPipeline.onEngineStatusChanged = { [weak self] status in
-            Task { @MainActor in
-                self?.engineStatus = status
+    private func scheduleNextCheck(after seconds: TimeInterval) {
+        nextCheckAt = Date().addingTimeInterval(seconds)
+        if frozenRemaining != nil { frozenRemaining = seconds }
+        secondsUntilNextBreak = Int(seconds.rounded())
+    }
+
+    private func updateFreeze() {
+        let shouldFreeze = isPaused || isSystemSuspended
+        if shouldFreeze, frozenRemaining == nil {
+            frozenRemaining = max(1, nextCheckAt.timeIntervalSinceNow)
+        } else if !shouldFreeze, let remaining = frozenRemaining {
+            nextCheckAt = Date().addingTimeInterval(remaining)
+            frozenRemaining = nil
+        }
+    }
+
+    private func startTicking() {
+        let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.tick()
             }
         }
+        RunLoop.main.add(timer, forMode: .common)
+        tickTimer = timer
+    }
 
-        cameraPipeline.onTrackingFrame = { [weak self] frame in
-            Task { @MainActor in
-                self?.handleTrackingFrame(frame)
+    private func tick() {
+        tickCount += 1
+        if tickCount % 120 == 0 { settings.rollDayIfNeeded() }
+
+        if isLocked {
+            if let start = lockStartedAt {
+                let elapsed = Int(Date().timeIntervalSince(start))
+                if elapsed != lockElapsedSeconds { lockElapsedSeconds = elapsed }
+            }
+            if settings.lockMode == .autoUnlockAfterTimeout, lockElapsedSeconds >= settings.lockDurationSeconds {
+                switch phase {
+                case .verifying, .verified: break
+                default: unlock(.autoTimeout)
+                }
+            }
+            return
+        }
+
+        if let frozen = frozenRemaining {
+            secondsUntilNextBreak = Int(frozen.rounded(.up))
+            return
+        }
+
+        let remaining = nextCheckAt.timeIntervalSinceNow
+        let display = max(0, Int(remaining.rounded(.up)))
+        if display != secondsUntilNextBreak { secondsUntilNextBreak = display }
+
+        if remaining <= 0, !isDismissing {
+            if settings.deferDuringCalls, CameraPipeline.isCameraBusyElsewhere() {
+                // Never hijack a video call: try again in two minutes.
+                deferredNotice = "Camera busy (call?) · postponed 2 min"
+                scheduleNextCheck(after: 120)
+            } else {
+                deferredNotice = nil
+                triggerLockNow()
             }
         }
     }
+
+    // MARK: - System events (sleep, screen lock, user switch)
+
+    private func observeSystem() {
+        let ws = NSWorkspace.shared.notificationCenter
+        let pairs: [(Notification.Name, String, Bool)] = [
+            (NSWorkspace.screensDidSleepNotification, "display", true),
+            (NSWorkspace.screensDidWakeNotification, "display", false),
+            (NSWorkspace.willSleepNotification, "sleep", true),
+            (NSWorkspace.didWakeNotification, "sleep", false),
+            (NSWorkspace.sessionDidResignActiveNotification, "session", true),
+            (NSWorkspace.sessionDidBecomeActiveNotification, "session", false)
+        ]
+        for (name, reason, suspend) in pairs {
+            systemObservers.append(ws.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.setSuspended(reason, suspend) }
+            })
+        }
+
+        let dnc = DistributedNotificationCenter.default()
+        systemObservers.append(dnc.addObserver(forName: Notification.Name("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.setSuspended("screenLock", true) }
+        })
+        systemObservers.append(dnc.addObserver(forName: Notification.Name("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.setSuspended("screenLock", false) }
+        })
+    }
+
+    private func setSuspended(_ reason: String, _ suspended: Bool) {
+        let wasSuspended = !suspendReasons.isEmpty
+        if suspended { suspendReasons.insert(reason) } else { suspendReasons.remove(reason) }
+        let nowSuspended = !suspendReasons.isEmpty
+        guard wasSuspended != nowSuspended else { return }
+
+        isSystemSuspended = nowSuspended
+        updateFreeze()
+
+        if isLocked {
+            if nowSuspended {
+                cameraPipeline.stop() // camera light off while you're away
+            } else {
+                cameraPipeline.start()
+                if !phase.isTerminal { resetAttempt() }
+            }
+        }
+    }
+
+    // MARK: - Settings
 
     private func bindSettings() {
         settings.$detectorConfidenceThreshold
-            .sink { [weak self] threshold in
-                self?.cameraPipeline.setConfidenceThreshold(threshold)
-            }
+            .sink { [weak self] value in self?.cameraPipeline.setStartThreshold(value) }
             .store(in: &cancellables)
-
+        settings.$minSipSeconds
+            .sink { [weak self] value in self?.cameraPipeline.setSipTiming(minSip: value) }
+            .store(in: &cancellables)
         settings.$intervalMinutes
             .dropFirst()
-            .sink { [weak self] mins in
+            .sink { [weak self] minutes in
                 guard let self, !self.isLocked else { return }
-                self.secondsUntilNextBreak = max(1, mins) * 60
+                self.scheduleNextCheck(after: TimeInterval(max(1, minutes) * 60))
             }
             .store(in: &cancellables)
     }
 
-    private func startMasterTimer() {
-        tickTimer?.invalidate()
-        tickTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                self?.handleSecondTick()
+    // MARK: - Pipeline events
+
+    private func handle(_ event: PipelineEvent) {
+        switch event {
+        case .engine(let status):
+            engineStatus = status
+        case .camera(let status):
+            cameraStatus = status
+        case .faceVisibility(let visible):
+            faceVisible = visible
+        case .fps(let value):
+            fps = value
+        case .machine(let machineEvent):
+            handleMachine(machineEvent)
+        case .frameCaptured(let frame):
+            guard isLocked, phase == .sipping || phase == .verifying else { return }
+            withAnimation(.spring(response: 0.3, dampingFraction: 0.78)) {
+                proofFrames.append(frame)
             }
-        }
-        if let tickTimer {
-            RunLoop.main.add(tickTimer, forMode: .common)
+            flashShutter()
+            if shutterSoundsThisSip < 5 {
+                shutterSoundsThisSip += 1
+                SoundFX.shared.play(.shutter)
+            }
+        case .episodeReady(let frames, let evidence):
+            guard isLocked, phase == .verifying else { return }
+            withAnimation(.spring(response: 0.35, dampingFraction: 0.82)) {
+                proofFrames = frames
+            }
+            lastEpisode = (frames, evidence)
+            runJudge(frames: frames, evidence: evidence)
         }
     }
 
-    private func handleSecondTick() {
-        if isLocked {
-            lockElapsedSeconds += 1
-            if settings.lockMode == .autoUnlockAfterTimeout &&
-                lockElapsedSeconds >= settings.lockDurationSeconds {
-                switch phase {
-                case .verifying, .verified:
-                    break
-                default:
-                    unlock(resetBreakTimer: true)
-                }
-            }
-            return
-        }
-
-        guard !isPaused else { return }
-        if secondsUntilNextBreak > 1 {
-            secondsUntilNextBreak -= 1
-        } else {
-            secondsUntilNextBreak = 0
-            triggerLockNow()
-        }
-    }
-
-    // MARK: - Tracking & Verification
-
-    private func handleTrackingFrame(_ frame: VisionTrackingFrame) {
+    private func handleMachine(_ event: SipMachineEvent) {
         guard isLocked else { return }
-        latestFrame = frame
+        if case .rejected = phase { return }
+        if phase == .verifying || phase.isTerminal { return }
 
-        switch phase {
-        case .verifying, .verified, .rejected:
-            return
-        default:
+        switch event {
+        case .armed(let label):
+            if phase == .scanning { SoundFX.shared.play(.vesselAcquired) }
+            phase = .armed(label: label)
+        case .disarmed:
+            phase = .scanning
+        case .sipStarted:
+            proofFrames = []
+            shutterSoundsThisSip = 0
+            coachFlash = nil
+            phase = .sipping
+            SoundFX.shared.play(.sipStart)
+        case .capture:
             break
+        case .tooShort:
+            withAnimation(.easeOut(duration: 0.2)) { proofFrames = [] }
+            showCoachFlash("Too quick. Keep it at your lips for a real sip.")
+            SoundFX.shared.play(.tooShort)
+        case .completed:
+            phase = .verifying
+            SoundFX.shared.play(.captureComplete)
         }
+    }
 
-        let step = stateMachine.process(frame: frame)
-
-        if step.vesselJustAcquired {
-            SoundFX.shared.playVesselAcquired()
+    private func showCoachFlash(_ text: String, seconds: Double = 2.6) {
+        coachFlash = text
+        coachFlashTask?.cancel()
+        coachFlashTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            self?.coachFlash = nil
         }
+    }
 
+    private func flashShutter() {
+        shutterFlashOpacity = 0.28
+        withAnimation(.easeOut(duration: 0.25)) {
+            shutterFlashOpacity = 0
+        }
+    }
 
-        if step.shouldCaptureFrame {
-            if let snapshot = cameraPipeline.captureProofSnapshot(
-                index: step.captureIndex,
-                offsetSeconds: step.captureOffsetSeconds
-            ) {
-                proofFrames.append(snapshot)
-                triggerShutterFlash()
-                SoundFX.shared.playShutterTick()
+    // MARK: - Judge
+
+    private func checkJudgeHealth() {
+        healthTask?.cancel()
+        guard let judge = settings.makeJudge() else { return }
+        let fallback = settings.onDeviceFallback
+        healthTask = Task { [weak self] in
+            let health = await judge.healthCheck()
+            guard !Task.isCancelled, let self, self.isLocked else { return }
+            if health.ok {
+                self.judgeWarning = nil
+                await judge.prewarm()
+            } else {
+                self.judgeWarning = health.message + (fallback ? " · on-device fallback active" : "")
             }
         }
-
-        phase = step.phase
-
-        if step.completedCapture {
-            runJudgeVerification(frames: proofFrames)
-        }
     }
 
-    private func triggerShutterFlash() {
-        shutterFlashOpacity = 0.34
-        withAnimation(.easeOut(duration: 0.22)) {
-            shutterFlashOpacity = 0.0
-        }
-    }
-
-    private func triggerRejectShake() {
-        withAnimation(.easeInOut(duration: 0.45)) {
-            rejectShakeValue += 1
-        }
-    }
-
-    private func runJudgeVerification(frames: [ProofFrame]) {
+    private func runJudge(frames: [ProofFrame], evidence: SipEvidence) {
         verifyTask?.cancel()
-        judgeErrorMessage = nil
         phase = .verifying
-        stateMachine.enterVerifying()
+        canRetryJudge = false
 
-        let provider = settings.judgeProvider
-        let geminiKey = settings.effectiveGeminiKey
-        let geminiModel = settings.geminiModel
-        let ollamaURL = settings.ollamaBaseURL
-        let ollamaModel = settings.ollamaModel
+        guard let judge = settings.makeJudge() else {
+            let verdict = HydrationVerdict(
+                verified: true,
+                confidence: 0.8,
+                vessel: evidence.vesselLabel.lowercased(),
+                vesselAtLips: true,
+                observations: String(format: "On-device check: %.1fs of contact at the mouth.", evidence.contactSeconds),
+                roast: "Sip registered on-device. Stay hydrated.",
+                providerLabel: "ON-DEVICE",
+                source: .onDevice
+            )
+            verifyTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 600_000_000)
+                guard !Task.isCancelled else { return }
+                self?.applyVerdict(verdict)
+            }
+            return
+        }
 
+        let budget: Double = settings.judgeProvider == .ollama ? 75 : 28
         verifyTask = Task { [weak self] in
-            guard let self else { return }
-
             do {
-                let verdict: HydrationVerdict
-                switch provider {
-                case .gemini:
-                    let judge = GeminiJudge(apiKey: geminiKey, model: geminiModel)
-                    verdict = try await judge.verify(frames: frames)
-                case .ollama:
-                    let judge = OllamaJudge(baseURL: ollamaURL, model: ollamaModel)
-                    verdict = try await judge.verify(frames: frames)
-                case .localOnly:
-                    try await Task.sleep(nanoseconds: 750_000_000)
-                    verdict = HydrationVerdict(
-                        verified: true,
-                        confidence: 0.92,
-                        vessel: "bottle",
-                        roast: "Hydration verified locally via Apple Vision.",
-                        providerLabel: "APPLE VISION"
-                    )
+                let verdict = try await withTimeout(seconds: budget) {
+                    try await judge.verifyWithRetry(frames: frames, evidence: evidence)
                 }
-
-                guard !Task.isCancelled, self.isLocked else { return }
-                self.handleVerdict(verdict)
+                guard !Task.isCancelled, let self, self.isLocked else { return }
+                self.handleJudgeVerdict(verdict, evidence: evidence)
             } catch {
-                guard !Task.isCancelled, self.isLocked else { return }
-                self.judgeErrorMessage = error.localizedDescription
-                let fallbackVerdict = HydrationVerdict(
-                    verified: false,
-                    confidence: 0,
-                    vessel: "none",
-                    roast: error.localizedDescription,
-                    providerLabel: provider.shortLabel
-                )
-                self.phase = .rejected(fallbackVerdict)
-                self.triggerRejectShake()
-                SoundFX.shared.playRejected()
-                self.scheduleResetAfterRejection(delaySeconds: 3.6)
+                guard !Task.isCancelled, let self, self.isLocked else { return }
+                self.handleJudgeFailure(error, evidence: evidence, judgeLabel: judge.displayLabel)
             }
         }
     }
 
-    private func handleVerdict(_ verdict: HydrationVerdict) {
-        if verdict.verified {
-            phase = .verified(verdict)
-            settings.recordVerifiedSip()
-            SoundFX.shared.playVerified()
+    private func handleJudgeVerdict(_ raw: HydrationVerdict, evidence: SipEvidence) {
+        var verdict = raw
+        // Tie-breaker: the judge was unsure, but on-device tracking clearly saw the vessel at the mouth.
+        if !verdict.verified, verdict.sipProbability >= 0.45, evidence.isStrong, settings.onDeviceFallback {
+            verdict.verified = true
+            verdict.source = .judgeWithLocalSupport
+            verdict.roast = "Close call. On-device tracking backs your sip."
+        }
+        applyVerdict(verdict)
+    }
 
-            postVerdictTask?.cancel()
+    private func handleJudgeFailure(_ error: Error, evidence: SipEvidence, judgeLabel: String) {
+        let judgeError = JudgeError.from(urlError: error)
+        if settings.onDeviceFallback, evidence.isStrong {
+            applyVerdict(HydrationVerdict(
+                verified: true,
+                confidence: 0.7,
+                vessel: evidence.vesselLabel.lowercased(),
+                vesselAtLips: true,
+                observations: String(format: "Judge unavailable (%@). On-device tracking saw %.1fs at the mouth.", judgeError.shortLabel, evidence.contactSeconds),
+                roast: "Judge offline. Your sip still counts.",
+                providerLabel: "ON-DEVICE",
+                source: .onDevice
+            ))
+            return
+        }
+        canRetryJudge = true
+        applyVerdict(HydrationVerdict(
+            verified: false,
+            confidence: 0,
+            vessel: "none",
+            observations: judgeError.localizedDescription,
+            roast: "Couldn't reach the judge. Retry, or take another sip.",
+            providerLabel: judgeLabel,
+            source: .error
+        ))
+    }
+
+    private func applyVerdict(_ verdict: HydrationVerdict) {
+        guard isLocked else { return }
+        lastVerdict = verdict
+        postVerdictTask?.cancel()
+
+        if verdict.verified {
+            withAnimation(.spring(response: 0.45, dampingFraction: 0.75)) {
+                phase = .verified(verdict)
+            }
+            settings.recordVerifiedSip()
+            SoundFX.shared.play(.verified)
             postVerdictTask = Task { [weak self] in
-                try? await Task.sleep(nanoseconds: 1_750_000_000)
+                try? await Task.sleep(nanoseconds: 1_900_000_000)
                 guard !Task.isCancelled else { return }
-                self?.unlock(resetBreakTimer: true)
+                self?.unlock(.verified)
             }
         } else {
-            phase = .rejected(verdict)
-            triggerRejectShake()
-            SoundFX.shared.playRejected()
-            scheduleResetAfterRejection(delaySeconds: 3.2)
+            withAnimation(.spring(response: 0.4, dampingFraction: 0.8)) {
+                phase = .rejected(verdict)
+            }
+            withAnimation(.easeInOut(duration: 0.5)) { rejectShakeValue += 1 }
+            SoundFX.shared.play(.rejected)
+            let delay: Double = verdict.source == .error ? 8.0 : 4.2
+            postVerdictTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                guard !Task.isCancelled, let self, self.isLocked else { return }
+                self.resetAttempt()
+            }
         }
     }
 
-    private func scheduleResetAfterRejection(delaySeconds: Double) {
+    private func resetAttempt() {
         postVerdictTask?.cancel()
-        postVerdictTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(delaySeconds * 1_000_000_000))
-            guard !Task.isCancelled, let self, self.isLocked else { return }
-            self.proofFrames = []
-            self.stateMachine.reset()
-        hudAnimator.reset()
-            self.phase = .scanning
+        verifyTask?.cancel()
+        canRetryJudge = false
+        withAnimation(.easeOut(duration: 0.25)) {
+            proofFrames = []
+            phase = .scanning
         }
+        cameraPipeline.resetEpisode()
+    }
+}
+
+struct JudgeTimeoutError: LocalizedError {
+    let seconds: Double
+    var errorDescription: String? { "Judge took longer than \(Int(seconds))s" }
+}
+
+/// Races an async operation against a deadline.
+func withTimeout<T: Sendable>(seconds: Double, _ operation: @escaping @Sendable () async throws -> T) async throws -> T {
+    try await withThrowingTaskGroup(of: T.self) { group in
+        group.addTask { try await operation() }
+        group.addTask {
+            try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+            throw JudgeTimeoutError(seconds: seconds)
+        }
+        defer { group.cancelAll() }
+        guard let result = try await group.next() else { throw JudgeTimeoutError(seconds: seconds) }
+        return result
     }
 }

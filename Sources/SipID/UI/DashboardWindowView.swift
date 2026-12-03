@@ -60,7 +60,7 @@ struct DashboardWindowView: View {
 
                 // Countdown & Stats Glass Card
                 VStack(spacing: 12) {
-                    Text(appState.isPaused ? "PAUSED" : "NEXT HYDRATION CHECK")
+                    Text(appState.countdownCaption)
                         .font(.system(size: 10.5, weight: .bold, design: .monospaced))
                         .tracking(1.4)
                         .foregroundStyle(.white.opacity(0.55))
@@ -78,6 +78,16 @@ struct DashboardWindowView: View {
                         Label("\(settings.streakCount) streak", systemImage: "flame.fill")
                             .font(.system(size: 12, weight: .semibold, design: .monospaced))
                             .foregroundStyle(.orange)
+
+                        Label("\(settings.bestStreak) best", systemImage: "trophy.fill")
+                            .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(.yellow.opacity(0.85))
+                    }
+
+                    if let notice = appState.deferredNotice {
+                        Text(notice)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(HUDAccentState.amber.color)
                     }
                 }
                 .frame(maxWidth: .infinity)
@@ -150,13 +160,13 @@ struct DashboardWindowView: View {
                         Spacer()
                         Text(appState.engineStatus.badgeText)
                             .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(appState.engineStatus.isYOLOActive ? HUDAccentState.emerald.color : HUDAccentState.amber.color)
+                            .foregroundStyle(appState.engineStatus.isModelActive ? HUDAccentState.emerald.color : HUDAccentState.amber.color)
                     }
 
                     Picker("Judge", selection: $settings.judgeProvider) {
                         Text("Gemini Flash").tag(JudgeProvider.gemini)
                         Text("Ollama Local").tag(JudgeProvider.ollama)
-                        Text("Vision Only").tag(JudgeProvider.localOnly)
+                        Text("On-device").tag(JudgeProvider.localOnly)
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
@@ -182,12 +192,12 @@ struct DashboardWindowView: View {
                         .stroke(.white.opacity(0.10), lineWidth: 1)
                 )
 
-                Text("Closing this window keeps SipID running in your menu bar.")
+                Text(appState.lastVerdict.map { "Last check: \($0.verified ? "verified" : "not verified") · \($0.providerLabel)" } ?? "Closing this window keeps SipID running in your menu bar.")
                     .font(.system(size: 11))
                     .foregroundStyle(.white.opacity(0.45))
             }
             .padding(22)
         }
-        .frame(width: 420, height: 500)
+        .frame(width: 440, height: 520)
     }
 }
